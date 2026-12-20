@@ -45,6 +45,54 @@ bool CDX11VideoProcessor::LegacyFramesPending()
         (m_mfgPreparedFrame || m_mfgQueue.PendingOriginals() || m_mfgLiveFlowGroups.PendingOriginals());
 }
 
+// These two recovery paths are for ordinary buffered originals only.
+// Never change the ownership or order of an active interpolation batch.
+bool CDX11VideoProcessor::PlainOriginalPlayback() const
+{
+    return (!m_mfgMultiplier || MfgSourceMeetsDisplayRate()) && m_completedBatches.empty() &&
+        !m_extendedStartupPending && !CompletedGeometryChanging() && !m_pFilter->m_Stepping &&
+        !m_pFilter->m_bClockStalled && m_pFilter->m_completedSegmentRate == 1.0 &&
+        !CanProjectJvr() && m_pFilter->m_filterState == State_Running;
+}
+
+bool CDX11VideoProcessor::SkipOverdueOriginal(REFERENCE_TIME pts, bool discontinuity)
+{
+    auto& recovery = m_originalRecovery;
+    const auto previous = recovery.lastPts;
+    recovery.lastPts = pts;
+    const REFERENCE_TIME period = m_rtAvgTimePerFrame;
+    CRefTime stream;
+    if (!m_completedTarget || discontinuity || previous < 0 || pts <= previous || period <= 0 || period > UNITS / 10 ||
+        pts - previous > 2 * period || !PlainOriginalPlayback() || !m_completedLast || m_completedLast->mfg ||
+        m_completedFrames.size() > 1 || (!m_completedFrames.empty() && m_completedFrames.front().mfg) ||
+        FAILED(m_pFilter->StreamTime(stream))) {
+        recovery.streak = 0;
+        return false;
+    }
+
+    // Measure against the adjusted video deadline. A transient stall or an
+    // already shrinking deficit should not cost an original. Start a fresh
+    // observation window after each skip, including during sustained overload.
+    const auto due = pts + m_rtVideoDelay;
+    const auto late = REFERENCE_TIME(stream) - due;
+    if (late < (std::max)(REFERENCE_TIME(80 * (UNITS / 1000)), 3 * period)) {
+        recovery.streak = 0;
+        return false;
+    }
+    if (!recovery.streak) recovery.firstLate = late;
+    if (++recovery.streak < 4) return false;
+    recovery.streak = 0;
+    if (late + period / 4 < recovery.firstLate) return false;
+
+    ++recovery.skipped;
+    ++m_mfgLostReal;
+    auto& trace = mfg::SourceCadenceTrace();
+    if (trace.Enabled())
+        trace.Record("completed_skip_original", GetPreciseTick(), pts, stream,
+            recovery.skipped, mfg::MaxGenerated, 0, 0, 0, false, m_mfgLostGenerated, S_OK, 0, due);
+    return true;
+}
+
 const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std::optional<uint64_t>& deferredFrameFence)
 {
     // A bank choice must belong only to this one admission attempt.
@@ -60,10 +108,18 @@ const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std
     const bool hasCompletedFrame = !m_completedFrames.empty();
     if (!hasCompletedFrame && m_completedBatches.empty()) return nullptr;
     const auto margin = CompletedSubmitLead() + 20'000;
+    bool overlapOriginal = false;
     if (hasCompletedFrame) {
         const auto& front = m_completedFrames.front();
         const auto remaining = front.due - REFERENCE_TIME(stream);
-        if (remaining < margin) {
+        // A presenter cannot use this head until its GPU fence completes.
+        // Admit just one successor during that wait, retaining all normal
+        // memory and in-flight limits below. A ready head keeps priority.
+        overlapOriginal = remaining < margin && m_completedFrames.size() == 1 &&
+            completed != UINT64_MAX && front.fence > completed && !front.mfg &&
+            front.phase == mfg::MaxGenerated && !front.presentRetried && due > front.pts &&
+            PlainOriginalPlayback();
+        if (remaining < margin && !overlapOriginal) {
             // Give one queue head priority per input sample. After it leaves,
             // allow work in the submit margin while the next head's PTS is still ahead.
             if (!deferredFrameFence) deferredFrameFence = front.fence;
@@ -137,8 +193,10 @@ const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std
     }
     const auto multiplier = (std::clamp)(m_mfgEffectiveMultiplier.load(std::memory_order_relaxed), 1u, 4u);
     const auto desired = (std::min)(bytes * multiplier, m_completedByteLimit / 3);
-    return GetCompletedPoolUsage(completed).Committed() + (std::max)(bytes, desired) <= m_completedByteLimit
-        ? nullptr : "completed_wait_budget";
+    if (GetCompletedPoolUsage(completed).Committed() + (std::max)(bytes, desired) > m_completedByteLimit)
+        return "completed_wait_budget";
+    if (overlapOriginal) ++m_originalRecovery.overlapped;
+    return nullptr;
 }
 
 const char* CDX11VideoProcessor::CompletedOverlapBlock(REFERENCE_TIME stream, REFERENCE_TIME margin, uint64_t completed,
@@ -1106,6 +1164,13 @@ void CDX11VideoProcessor::ClearCompletedFrames(bool release)
         trace.Record("completed_clear", GetPreciseTick(), -1, -1, 0, 0, 0, 0, 0,
             false, m_mfgLostGenerated, S_OK, 0, -1, &queue);
     }
+    if (trace.Enabled() && m_originalRecovery.lastPts >= 0) {
+        trace.Record("completed_original_skip_total", GetPreciseTick(), -1, -1,
+            m_originalRecovery.skipped, 0, 0, 0, 0, false, m_mfgLostGenerated, S_OK);
+        trace.Record("completed_original_overlap_total", GetPreciseTick(), -1, -1,
+            m_originalRecovery.overlapped, 0, 0, 0, 0, false, m_mfgLostGenerated, S_OK);
+    }
+    m_originalRecovery = {};
     if (release) m_completedPresenter.Stop();
     InvalidateCompletedBackBuffer();
     // A new timeline (Seek/Flush/NewSegment) is not a resize recovery.

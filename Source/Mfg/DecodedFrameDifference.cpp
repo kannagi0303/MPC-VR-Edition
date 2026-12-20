@@ -364,6 +364,7 @@ void DecodedFrameDifference::Submit(ID3D11Device1* device, ID3D11DeviceContext1*
 {
     cpuPreviousPts_ = cpuPendingPts_ = -1;
     cpuAnchor_ = false;
+    tilesAvailable_ = false;
     pending_ = false;
     if (!source || pts < 0) {
         Reset();
@@ -394,6 +395,8 @@ void DecodedFrameDifference::Submit(ID3D11Device1* device, ID3D11DeviceContext1*
     if (!ready_) return;
 
     pendingPts_ = pts;
+    current_.pts = pts;
+    current_.visible = visible;
     context->CopySubresourceRegion(current_.texture.Get(), 0, 0, 0, 0, source, slice, nullptr);
     if (gpuAnchor_ && ContinuousSample(previousPts_, pts)) {
         const UINT rect[] = {UINT(visible.left), UINT(visible.top),
@@ -441,6 +444,7 @@ void DecodedFrameDifference::SubmitCpuNv12(const BYTE* source, size_t pitch, siz
 {
     previousPts_ = pendingPts_ = -1;
     pending_ = gpuAnchor_ = false;
+    tilesAvailable_ = false;
     cpuPendingPts_ = pts;
     cpuResult_ = FrameDifference::Unknown;
     if (!source || pts < 0 || !pitch || pitch % 2 || !height || height % 2 ||
@@ -472,6 +476,7 @@ void DecodedFrameDifference::SubmitCpuNv12(const BYTE* source, size_t pitch, siz
 
 void DecodedFrameDifference::KeepCurrent(int64_t pts)
 {
+    tilesAvailable_ = false;
     if (pts < 0) return;
     if (cpuPendingPts_ == pts) {
         previousCpu_.swap(currentCpu_);
@@ -488,6 +493,7 @@ void DecodedFrameDifference::KeepCurrent(int64_t pts)
 
 FrameDifference DecodedFrameDifference::Take(ID3D11DeviceContext1* context, int64_t pts, bool measureLowMotion)
 {
+    tilesAvailable_ = false;
     readbackResult_ = S_FALSE;
     if (cpuPendingPts_ == pts && pts >= 0) {
         if (cpuResult_ != FrameDifference::Unknown) readbackResult_ = S_OK;
@@ -525,7 +531,18 @@ FrameDifference DecodedFrameDifference::Take(ID3D11DeviceContext1* context, int6
     const auto largestTileOver16 = result[5];
     context->Unmap(readback_.Get(), 0);
     if (strong * 100 > pixels_ * 60) return FrameDifference::Cut;
+    // Only the matching Compare dispatch can reach here. A pending PTS
+    // alone also exists on the first frame, when no tiles were written.
+    tilesAvailable_ = true;
     return ClassifyDifference(metrics, pixels_, largestTileSum, largestTileOver16, measureLowMotion);
+}
+
+DifferenceTiles DecodedFrameDifference::BorrowTiles(int64_t previous, int64_t current) const
+{
+    if (!tilesAvailable_ || !gpuAnchor_ || previous_.pts != previous || current_.pts != current ||
+        !ContinuousSample(previous, current) || !EqualRect(&previous_.visible, &current_.visible))
+        return {};
+    return {tilesRead_.Get(), current_.visible, previous, current};
 }
 
 } // namespace mfg

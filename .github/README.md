@@ -1,131 +1,68 @@
 # MPC Video Renderer Edition
 
-- Based on [MPC Video Renderer 0.11.1.2636](https://github.com/Aleksoid1978/VideoRenderer/releases/tag/0.11.1).
-- Edition release: **0.3.1**.
-- **Windows x64 only.**<br>
-  Works with players that support MPC Video Renderer.
+MPC Video Renderer Edition adds NVIDIA DLSS frame generation, upscaling, SDR color controls, and VR projection to [MPC Video Renderer](https://github.com/Aleksoid1978/VideoRenderer).
 
-## Edition Features
+Download [MPC-VR-Edition](https://github.com/kannagi0303/MPC-VR-Edition/releases)
 
-- **NVIDIA DLSS**
-  - **Multi Frame Generation (MFG)**<br>
-    Adds frames for smoother motion.
-  - **Super Resolution (SR)**<br>
-    Upscales video.
-  - **DLAA**<br>
-    Smooths edges without changing the video size.
-- **Repeat detection**<br>
-  Finds repeated frames so MFG can fill the gap.
-- **Processing order**<br>
-  Choose whether to upscale or add frames first.
-- **Optional depth estimation**<br>
-  Shares a depth map between DLSS SR / DLAA and MFG when compatible research resources are installed.
-- **SDR video enhancement**<br>
-  Adjust color grading, memory colors, skin tones, and adaptive contrast independently.
-- **VR projection**<br>
-  View one eye of supported side-by-side fisheye video as a flat 16:9 picture.
+Read the [research wiki](https://github.com/kannagi0303/MPC-VR-Edition/wiki)
 
 ## Installation
 
-### Install
+Use **Windows x64** and a player that supports MPC Video Renderer, such as MPC-BE x64. DLSS requires a compatible NVIDIA RTX GPU and driver.
 
-1. Download the Edition ZIP from [Releases](https://github.com/kannagi0303/MPC-VR-Edition/releases).
-   Extract the whole ZIP.
-2. Run `Install_MPCVR_64.cmd` as administrator.
-3. Keep `MPCVRMFG64.ax` and its `edition/` folder together.
+> [!IMPORTANT]
+> Edition and the original MPC Video Renderer share the same DirectShow CLSID. Only one can be registered at a time.
 
-### Uninstall
+1. Download the Edition ZIP from [Releases](https://github.com/kannagi0303/MPC-VR-Edition/releases) and extract it to a folder you plan to keep. Leave `MPCVRMFG64.ax` and the `edition/` folder together.
+2. Close the player and run `Install_MPCVR_64.cmd` as administrator.
+3. Select **MPC Video Renderer** in your player. In MPC-BE, go to **View → Options → Video**.
+4. Open the renderer settings. On the **Renderer** tab, enable **Use Direct3D 11**. Choose your features under **Edition Extended**, then reopen the video.
 
-Run `Uninstall_MPCVR_64.cmd` as administrator.
+To uninstall, run `Uninstall_MPCVR_64.cmd` as administrator. To switch back to the original renderer, register it again after uninstalling Edition.
 
-> **Important**
->
-> Edition and the original MPC Video Renderer<br>
-> use the same DirectShow CLSID.<br>
-> Only one can be registered at a time.
+## Playback settings
 
-## How It Works
+See the [playback guide](../build-support/README.dist.md) for setup and update instructions.
 
-In the **Renderer** tab, select **Use Direct3D 11** to use Edition features. This tab also holds video processor, scaling, HDR, and playback statistics settings. Open **Edition Extended** for DLSS, depth routing, video enhancement, and display information.
+### Frame generation and upscaling
 
-DLSS requires a compatible NVIDIA RTX GPU and driver. DLSS SR / DLAA supports 8-bit SDR video.
+| Setting | What it does |
+| --- | --- |
+| **DLSS Multi Frame Generation (MFG)** | Adds frames based on video timestamps and the display refresh rate. Edition can skip repeated frames when MFG can fill the gap. |
+| **DLSS SR / DLAA** | Sets the largest source resolution eligible for DLSS. For 8-bit SDR video, Edition uses Super Resolution when upscaling and DLAA at 1:1. |
+| **Order** | Choose **Upscale then MFG** to give MFG a larger image or **MFG then upscale** to work at source size when supported. Both orders support DLSS SR or RTX Video Super Resolution on compatible playback paths. |
+| **Startup** | **Play first** (default) starts playback while features load. **Wait for Extended** prepares enabled MFG and DLSS SR features before playback. MFG needs two source frames to start. |
 
-### Frame generation and timing
+Edition prioritizes original frames. If playback falls behind, it can skip late generated frames to maintain sync. Some playback paths resize the video before MFG even when both upscalers are off.
 
-MFG uses video timestamps and the display refresh rate<br>
-to decide how many frames to add.<br>
-It gives priority to original frames and can skip late generated frames.
+### SDR video enhancement
 
-The renderer can skip repeated frames when MFG can fill the gap.
-
-On supported playback paths, Edition can prepare depth, color analysis, and inputs for DLSS SR ahead of presentation. It can reuse prepared inputs when they match the frame being processed.
-
-### Upscaling and processing order
-
-Use **DLSS SR / DLAA** to choose the largest source resolution eligible for DLSS. The target is the display-fit size. At 1:1 the renderer uses DLAA, and when upscaling it uses DLSS SR.
-
-Use **Order** to select **Upscale then MFG** or **MFG then upscale**. Both orders can use DLSS SR or RTX Video Super Resolution on supported playback paths.<br>
-Upscaling first gives MFG a larger image to work with.<br>
-MFG can use the original video size when the video and output support it.<br>
-Some playback paths resize the video before MFG, even with DLSS SR and RTX VSR off.
-
-### Startup
-
-- **Play first** (default)<br>
-  Start playback while the selected Extended features load.<br>
-  They turn on when ready.
-- **Wait for Extended**<br>
-  Prepare enabled MFG and DLSS SR features when opening a video.<br>
-  MFG starts adding frames once it has a pair of source frames.
-
-### Depth estimation
-
-**Depth use** routes the optional Depth Pro 2-S 352×192 W4 model, which runs on DirectML with upstream mixed FP16 precision.
-
-- **Both**<br>
-  Share depth between DLSS SR / DLAA and MFG when enabled.
-- **DLSS SR Only** or **MFG Only**<br>
-  Use depth estimation for one feature.
-- **Disable** (default)<br>
-  Keep depth estimation off.
-
-The package can include the model files for non-commercial scientific research or academic development. Read `RESEARCH-ONLY.txt` and the [Apple model agreement](../licenses/LICENSE-Apple-DepthPro2.txt) before enabling depth. If upgrading from a version before 0.3.0, select a depth mode again for research. DLSS SR, DLAA, and MFG use neutral depth when estimation is disabled or unavailable.
-
-### Video Enhancement
-
-These controls apply to supported SDR playback paths. Each has a numeric field and a slider from **0% to 100%**. Set an individual control to **0%** to bypass it.
+Use **Enable video enhancement** to switch all four effects on or off without losing your settings. Each control ranges from **0%** (off) to **100%**.
 
 | Control | Effect |
 | --- | --- |
-| **Color Enhancement** | Applies the calibrated SVDLUT color grade. With valid depth, it can also dim distant areas by up to 7.5% in linear light at 100% strength. |
+| **Color Enhancement** | Applies the SVDLUT color grade. |
 | **Memory Color** | Adjusts colors such as sky and foliage. |
-| **Skin Tone** | Independently adjusts skin tones. |
-| **Adaptive Tone** | Adjusts contrast based on the current shot. |
+| **Skin Tone** | Adjusts skin tones independently. |
+| **Adaptive Tone** | Adjusts contrast for the current shot. |
 
-Use **Enable video enhancement** to bypass or re-enable all four effects together while retaining their saved strengths.
+### Display information
 
-### Display Information
+- **Show statistics** on the **Renderer** tab opens the statistics panel. Turn on **Show Edition information** for the compact view and buffer timeline. **Show debug diagnostics** adds timing and buffer details.
+- **Show OSD** briefly shows active enhancements and the MFG target FPS. To check the actual presentation rate, look for **Present** in the Edition statistics. The statistics panel takes priority over the OSD.
+- **Show optical flow** draws MFG motion arrows.
 
-- **Show Edition information** switches **Show statistics** in the **Renderer** tab to the compact Edition view. Clear it to use the original MPC-VR statistics. When the playback buffer is available, the Edition view shows a timeline with tracks for Video, Depth, LUT, and SR Input as applicable.
-- **Show debug diagnostics** adds detailed timing and buffer information to the Edition statistics.
-- **Show OSD** independently enables the brief corner notice for playback enhancements. It can show an upscale resolution, the MFG target FPS, or active enhancements. The target FPS is the planned rate. The statistics panel takes priority while visible.
-- **Show depth overlay** displays the current depth map. **Show optical flow** draws MFG motion arrows on the picture.
+### VR projection
 
-### VR Projection
-
-The **VR Projection** group appears when the renderer finds an `.ini` profile in `VRProfiles/` next to `MPCVRMFG64.ax`. For supported progressive SDR full side-by-side video, enable **Fisheye to flat**, choose an eye, and adjust **Vertical framing** and **Reprojection** as needed.
+For supported progressive SDR full side-by-side fisheye video, **Fisheye to flat** converts one eye to a flat 16:9 picture. Choose an eye, then adjust **Vertical framing** and **Reprojection**. The **VR Projection** controls appear when Edition finds an `.ini` profile in `VRProfiles/` next to `MPCVRMFG64.ax`.
 
 ## Build from source
 
-Run **build-x64.cmd** with the Visual Studio C++ x64 tools installed. The script reuses validated depth resources when available, prepares missing resources with the native CPU converter, and performs a clean rebuild of the renderer. It stages the renderer and research resources in **dist/**. Keep the Apple agreement and research notice with the model files when packaging them.
+Install the Visual Studio C++ x64 tools and run [`build-x64.cmd`](../build-x64.cmd). The script rebuilds the renderer and places the local build in `dist/`.
 
-## References
+## References and licenses
 
 - [NVIDIA DLSS](https://github.com/NVIDIA/DLSS)
-- [Depth model and license](../models/README.md)
-- [Playback guide](../build-support/README.dist.md)
-- [Depth converter guide](../build-support/depth/README.md)
-- [Windows x64 build script](../build-x64.cmd)
 - [Project license](LICENSE.md)
 - [Third-party licenses](../licenses/)
 
@@ -133,14 +70,6 @@ Run **build-x64.cmd** with the Visual Studio C++ x64 tools installed. The script
 
 ### [かんなぎ (Kannagi)](https://github.com/kannagi0303)
 
-I started this project to try DLSS<br>
-with the player and renderer I already use.<br>
-I paid close attention to camera pans.<br>
-I also watched how evenly frames appeared.<br>
-I wanted to reduce GPU work while keeping playback smooth.
+I started this project to try DLSS with the player and renderer I already use. I wanted smoother camera pans and more even frame timing while keeping GPU work low.
 
-I mainly test with MPC-BE on Windows 11,<br>
-an RTX 4060 Ti 16 GB, and a 4K 60 Hz display.
-
-I also work on [yt-dlp-gui](https://github.com/kannagi0303/yt-dlp-gui),<br>
-[yt-dlp-gui-v2](https://github.com/kannagi0303/yt-dlp-gui-v2), and [RelayGate](https://github.com/kannagi0303/RelayGate).
+I mainly test with MPC-BE on Windows 11, an RTX 4060 Ti 16 GB, and a 4K 60 Hz display.

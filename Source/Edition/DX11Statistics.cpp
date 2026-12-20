@@ -414,6 +414,8 @@ std::optional<size_t> CDX11VideoProcessor::AppendEditionStatistics(std::wstring&
         if (!displayFps && running && m_mfgMultiplier && !mfgReason)
             str += std::format(L"\nDXGI          n/a ({})", dxgiStatus);
         if (hasVideoBuffer) str.append(m_completedBufferStats);
+        if (m_originalRecovery.overlapped || m_originalRecovery.skipped)
+            str += std::format(L"\nOriginal sync {} overlaps, {} skipped", m_originalRecovery.overlapped, m_originalRecovery.skipped);
         if (m_completedResizeEarlyDrops)
             str += std::format(L"\nMFG resize    {} early drops", m_completedResizeEarlyDrops);
         if (depthEnabled) {

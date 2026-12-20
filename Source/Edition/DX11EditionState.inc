@@ -235,6 +235,12 @@
     struct CompletedStatsDrops {
         unsigned ngxLate = 0, composeLate = 0, presentLate = 0, budget = 0, other = 0;
     } m_completedStatsDrops;
+    struct OriginalRecovery {
+        REFERENCE_TIME lastPts = -1, firstLate = 0;
+        unsigned streak = 0, skipped = 0, overlapped = 0;
+    } m_originalRecovery;
+    bool PlainOriginalPlayback() const;
+    bool SkipOverdueOriginal(REFERENCE_TIME pts, bool discontinuity);
     DXGI_QUERY_VIDEO_MEMORY_INFO m_completedMemoryInfo{};
     bool m_completedBudgetKnown = false;
     bool m_completingSample = false, m_completedFailed = false;
