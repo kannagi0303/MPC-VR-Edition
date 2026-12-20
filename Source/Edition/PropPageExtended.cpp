@@ -233,6 +233,7 @@ void CVRMainPPage::SetEditionControls()
 	ComboBox_SelectByItemData(m_extendedPane, IDC_JVR_EYE, m_SetsPP.iJvrEye);
 	UpdateJvrViewLabels();
 
+	ComboBox_SelectByItemData(m_extendedPane, IDC_MFG_PRESET, m_SetsPP.MfgPreset());
 	CheckDlgButton(IDC_MFG_MULTIPLIER, m_SetsPP.iMfgMultiplier >= 2 ? BST_CHECKED : BST_UNCHECKED);
 	ComboBox_SelectByItemData(m_extendedPane, IDC_DEPTH_MODE, edition::DepthModeFromSettings(m_SetsPP));
 	CheckDlgButton(IDC_SHOW_MFG_MOTION, m_SetsPP.bShowMfgMotion ? BST_CHECKED : BST_UNCHECKED);
@@ -270,6 +271,7 @@ void CVRMainPPage::EnableEditionControls()
 	}
 	const BOOL bMfgEnabled = m_SetsPP.bUseD3D11 && m_SetsPP.iMfgMultiplier >= 2 && IsWindows10OrGreater();
 	GetDlgItem(IDC_MFG_MULTIPLIER).EnableWindow(m_SetsPP.bUseD3D11 && IsWindows10OrGreater());
+	GetDlgItem(IDC_MFG_PRESET).EnableWindow(bMfgEnabled);
 	GetDlgItem(IDC_MFG_PROCESSING_MODE).EnableWindow(bMfgEnabled);
 	const BOOL canUseDlssSR = m_SetsPP.bUseD3D11 && IsWindows10OrGreater();
 	GetDlgItem(IDC_MFG_FEATURE_BADGES).EnableWindow(m_SetsPP.bUseD3D11);
@@ -381,6 +383,9 @@ HRESULT CVRMainPPage::InitializeEditionControls()
 	SendDlgItemMessageW(IDC_JVR_REPROJECTION, TBM_SETTIC, 0, 100);
 	ComboBox_AddStringData(m_extendedPane, IDC_JVR_EYE, L"Left eye", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_JVR_EYE, L"Right eye", 1);
+	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"Default (NVIDIA)", 0);
+	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"A - General", 'A');
+	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"C - Performance", 'C');
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PROCESSING_MODE,
 		L"Upscale then MFG", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PROCESSING_MODE,
@@ -433,6 +438,10 @@ void CVRMainPPage::AddEditionHints()
 		L"Use the compact Edition playback statistics.");
 	AddHint(IDC_SHOW_EDITION_OSD, L"Briefly show playback improvements after they become available.");
 	AddHint(IDC_EDITION_STATS_DETAILS, L"Show Edition playback diagnostics when Show statistics is enabled.");
+	AddHint(IDC_MFG_PRESET,
+		L"Default leaves the choice to NVIDIA. A requests full blending. C requests faster, lighter blending.\n"
+		L"B requires separate scene and UI inputs that video playback does not supply.\n"
+		L"Changing this option restarts MFG. Driver overrides may affect the result.");
 	AddHint(IDC_MFG_MULTIPLIER,
 		L"Enable automatic DLSS Multi Frame Generation (Auto).\n"
 		L"Requires Direct3D 11, compatible NVIDIA RTX hardware and drivers.");
@@ -483,6 +492,9 @@ HRESULT CVRMainPPage::ReadEditionControls()
     m_SetsPP.iDlssSRSourceLimit = static_cast<int>(srLimit);
     m_SetsPP.bDlssSR = srLimit != DLSSSR_SOURCE_Disable;
     m_SetsPP.bDlssSRDlaa = m_SetsPP.bDlssSR;
+	const LRESULT preset = ComboBox_GetCurItemData(m_extendedPane, IDC_MFG_PRESET);
+	if (preset != 0 && preset != 'A' && preset != 'C') return E_INVALIDARG;
+	m_SetsPP.SetMfgPreset(static_cast<unsigned>(preset));
 	const UINT mfgState = IsDlgButtonChecked(IDC_MFG_MULTIPLIER);
 	if (mfgState != BST_CHECKED && mfgState != BST_UNCHECKED) return E_INVALIDARG;
 	m_SetsPP.iMfgMultiplier = mfgState == BST_CHECKED ? 7u : 0u;
@@ -635,6 +647,14 @@ bool CVRMainPPage::OnEditionMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
                 }
                 return (LRESULT)1;
             }
+			if (nID == IDC_MFG_PRESET) {
+				const LRESULT preset = ComboBox_GetCurItemData(m_extendedPane, nID);
+				if (preset != CB_ERR && preset != m_SetsPP.MfgPreset()) {
+					m_SetsPP.SetMfgPreset(static_cast<unsigned>(preset));
+					SetDirty();
+				}
+				return (LRESULT)1;
+			}
 			if (nID == IDC_MFG_PROCESSING_MODE) {
 				lValue = ComboBox_GetCurItemData(m_extendedPane, nID);
 				if ((lValue == 0 || lValue == 1) && m_SetsPP.iMfgProcessingMode != static_cast<unsigned>(lValue)) {

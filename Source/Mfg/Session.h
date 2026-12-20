@@ -61,6 +61,7 @@ class Session {
     struct WarmupJob;
     std::unique_ptr<Impl> impl_;
     std::unique_ptr<WarmupJob> warmup_;
+    unsigned char preset_ = 0;
     std::wstring status_;
     std::atomic<bool> failed_{false};
     mpcvr::edition::PlaybackCancellation::Ticket cancellation_;
@@ -70,6 +71,14 @@ class Session {
     static void RetireWarmup(std::unique_ptr<WarmupJob> job);
 public:
     Session();~Session();
+    unsigned char RequestedPreset() const { return preset_; }
+    // Called after retiring the old playback route. Discard any old warmup too.
+    void SetPreset(unsigned char preset) {
+        if (preset_ == preset) return;
+        FastShutdown();
+        preset_ = preset;
+        status_.clear();
+    }
     // Called under RendererLock before each source submission or preroll.
     void SetCancellation(mpcvr::edition::PlaybackCancellation::Ticket ticket);
     // Preroll-only initialization: allocate NGX/flow/GPU resources without

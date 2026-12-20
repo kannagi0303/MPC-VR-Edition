@@ -274,7 +274,7 @@ struct Session::Impl {
             break;
         }
     }
-    void CreateResources(ID3D11Device1* d,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals) {
+    void CreateResources(ID3D11Device1* d,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset) {
         device11=d;sourceW=desc.Width;sourceH=desc.Height;
         w=sourceW;h=sourceH;
         const UINT limit=MaxGenerationHeight();
@@ -310,7 +310,7 @@ struct Session::Impl {
         open11(presentFence.Get(),presentFence11);
         event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event) throw std::runtime_error("MFG fence event failed");
         const auto ngxFormat=format==DXGI_FORMAT_R10G10B10A2_UNORM?format:DXGI_FORMAT_R8G8B8A8_UNORM;
-        if(!runtime.Open(device12.Get())||!runtime.Create(list.Get(),w,h,ngxFormat)) throw std::runtime_error("NGX open/create failed");
+        if(!runtime.Open(device12.Get())||!runtime.Create(list.Get(),w,h,ngxFormat,preset)) throw std::runtime_error("NGX open/create failed");
         if(!Submit()) throw std::runtime_error("MFG GPU create timed out");
         // Create one full-resolution snapshot for each outstanding real frame;
         // only NGX-related textures are reduced.  The same snapshot is sampled
@@ -383,8 +383,8 @@ struct Session::Impl {
         if (!flow.Init(device11.Get(), c, w, h, options))
             throw std::runtime_error("NVIDIA Optical Flow initialization failed");
     }
-    void Init(ID3D11Device1* d,ID3D11DeviceContext1* c,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals) {
-        CreateResources(d, desc, nativeSharedOriginals);
+    void Init(ID3D11Device1* d,ID3D11DeviceContext1* c,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset) {
+        CreateResources(d, desc, nativeSharedOriginals,preset);
         BindContext(c);
     }
     bool Matches(ID3D11Device1* device, const D3D11_TEXTURE2D_DESC& desc) const {
@@ -656,12 +656,12 @@ bool Session::PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context, I
         auto job = std::make_unique<WarmupJob>();
         job->device = device;
         job->desc = desc;
-        job->worker = std::jthread([pending = job.get()] {
+        job->worker = std::jthread([pending = job.get(), preset = preset_] {
             const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             std::unique_ptr<Impl> next;
             try {
                 next = std::make_unique<Impl>();
-                next->CreateResources(pending->device.Get(), pending->desc, false);
+                next->CreateResources(pending->device.Get(), pending->desc, false, preset);
                 if (!pending->abandon.load(std::memory_order_acquire)) {
                     pending->result = std::move(next);
                 } else if (next && !next->Safe()) {
@@ -738,7 +738,7 @@ bool Session::Warmup(ID3D11Device1* device, ID3D11DeviceContext1* context,
         }
         next=std::make_unique<Impl>();
         next->cancellation = cancellation_;
-        next->Init(device,context,desc,nativeSharedOriginals);
+        next->Init(device,context,desc,nativeSharedOriginals,preset_);
         impl_=std::move(next);
         status_=L"MFG: resources prewarmed before playback";
         return true;
@@ -818,7 +818,7 @@ bool Session::Generate(ID3D11Device1* device,ID3D11DeviceContext1* context,ID3D1
             }
             impl_=std::make_unique<Impl>();
             impl_->cancellation = cancellation_;
-            impl_->Init(device,context,desc,nativeSharedOriginals);
+            impl_->Init(device,context,desc,nativeSharedOriginals,preset_);
         }
         const bool continuous = impl_->previous >= 0 && timestamp > impl_->previous &&
             timestamp - impl_->previous <= 2'500'000;

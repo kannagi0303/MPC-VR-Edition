@@ -76,8 +76,8 @@ function Get-NvidiaRuntime {
 
 # MFG requires precisely the binary reviewed by Source/Mfg/Runtime.cpp.
 $runtimes = @(
-    @{ FileName = 'nvngx_dlssg.dll'; Version = '310.9.1'; Revision = 'v310.9.1'
-       ExpectedHash = 'FF6E90EB78B827927DFF5B4ECC6B1C870C2E9BCA29ED9F48C7D348CC9E170B82' },
+    @{ FileName = 'nvngx_dlssg.dll'; Version = '310.9.16'; Revision = '9981c6350dc58c0ce21f024fd65e31e851c31689'
+       ExpectedHash = '8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7' },
     @{ FileName = 'nvngx_dlss.dll'; Version = '310.9.16'; Revision = '9981c6350dc58c0ce21f024fd65e31e851c31689'
        ExpectedHash = 'D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E' }
 )
