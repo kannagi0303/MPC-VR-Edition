@@ -1,96 +1,83 @@
-# MPC Video Renderer Edition 0.3.1
+# MPC Video Renderer Edition 0.3.2
 
-- **Windows x64 only.**<br>
-  Use a player that supports MPC Video Renderer.
+Use **Windows x64** and a player that supports MPC Video Renderer. DLSS features require a compatible NVIDIA RTX GPU and driver.
 
 ## Installation
 
-### Install
+> **Before you install** — Edition and the original MPC Video Renderer share the same DirectShow CLSID. Only one can be registered at a time.
 
-1. Extract the whole package to a folder you plan to keep.
-2. Run `Install_MPCVR_64.cmd` as administrator.
-3. Keep `MPCVRMFG64.ax` and the `edition` folder together.
+1. Close the player. Extract the entire ZIP to a folder you plan to keep.
+2. Run `Install_MPCVR_64.cmd` as administrator. Keep `MPCVRMFG64.ax` and the `edition/` folder together.
+3. Select **MPC Video Renderer** in your player. In MPC-BE x64, go to **View → Options → Video**.
+4. Open the renderer settings. On the **Renderer** tab, select **Use Direct3D 11**.
+5. Open **Edition Extended**, choose the features you want, and click **Apply**. Reopen the video.
 
-### Uninstall
+### Update, move, or uninstall
 
-Run `Uninstall_MPCVR_64.cmd` as administrator from the package folder.
+Close the player first.
 
-> **Important**
->
-> Edition and the original MPC Video Renderer<br>
-> use the same DirectShow CLSID.<br>
-> Only one can be registered at a time.
+- **Update** — Back up any custom profiles in `VRProfiles/`, then extract the new package into the same folder.
+- **Move** — Run `Uninstall_MPCVR_64.cmd` as administrator from the old folder. Move the entire folder, then run the install script as administrator from the new location.
+- **Uninstall** — Run `Uninstall_MPCVR_64.cmd` as administrator. To switch back to the original renderer, register it again.
 
-To switch back, uninstall Edition and register the original again.
+## Edition Extended
 
-### Update or Move
+### Processing
 
-1. Close the player.
-2. Keep a copy of your custom VR profiles and any permitted research model files.
-3. Replace the package files.
+- **DLSS SR / DLAA** sets the largest source resolution eligible for DLSS. For 8-bit SDR video, Edition uses Super Resolution to upscale the picture and DLAA at 1:1.
+- **Enable DLSS Multi Frame Generation** turns on automatic frame generation. MFG uses video timestamps and the display refresh rate to decide how many frames to add.
+- **Order** controls when upscaling runs. **Upscale then MFG** gives MFG the larger image. **MFG then upscale** lets MFG work at source size when supported. Both options support DLSS SR and RTX Video Super Resolution. Changing the order may briefly pause playback.
+- **Startup** takes effect the next time you open a video. **Play first** (default) starts playback while features load. **Wait for Extended** prepares enabled features before playback.
 
-If you move the package, uninstall it from the old folder first.<br>
-Then run the install script from the new folder.
+#### MFG preset
 
-## Playback Settings
+Enable MFG to use **Preset**. Start with **Default (NVIDIA)**. Changing the preset restarts MFG.
 
-Select **MPC Video Renderer** in your player.<br>
-In MPC-BE x64, find this setting under **View → Options → Video**.<br>
-Reopen the video after changing the renderer.
+| Preset | What it requests |
+| --- | --- |
+| **Default (NVIDIA)** | Let NVIDIA choose the preset. |
+| **A - General** | Use full blending. |
+| **C - Performance** | Use lighter blending to reduce processing time. |
 
-Choose **Direct3D 11** in the renderer settings.<br>
-Use **Edition Extended** to turn on the features you want.
+Driver overrides can affect which preset is used.
 
-- **DLSS SR / DLAA**<br>
-  Choose the largest source size to use with DLSS.<br>
-  Supports 8-bit SDR video.
-- **Enable DLSS Multi Frame Generation**<br>
-  Adds frames based on video timing and the display refresh rate.
-- **Order**<br>
-  Choose whether to upscale or add frames first.
-- **Startup**<br>
-  **Play first** starts video while Extended features load. This is the default.<br>
-  **Wait for Extended** prepares the selected features before playback.
-- **Depth use**<br>
-  Choose **Both**, **DLSS SR Only**, **MFG Only**, or **Disable**.<br>
-  **Disable** is the default. Select another mode only for permitted research.
-- **Enable video enhancement**<br>
-  Controls Color Enhancement, Memory Color, Skin Tone, and Adaptive Tone on supported SDR playback paths while retaining their strengths. Set any effect to **0%** to disable it individually. With valid depth, Color Enhancement at **100%** can dim distant areas by up to 7.5% in linear light.
-- **Show Edition information**<br>
-  Switches **Show statistics** in the **Renderer** tab to the compact Edition view with a playback buffer timeline when available. Clear it to use the original MPC-VR statistics.
-- **Show debug diagnostics**<br>
-  Adds detailed timing and buffer information to the Edition statistics.
-- **Show OSD**<br>
-  Independently enables a brief corner notice for playback enhancements. It can show the upscale resolution, the MFG target FPS, or active enhancements. The target FPS is the planned rate. The statistics panel takes priority while visible.
-- **Show depth overlay**<br>
-  Shows the current source depth map when available.
-- **Show optical flow**<br>
-  Draws MFG motion arrows on the final picture.<br>
-  Arrows point from the current source frame to the previous one.
+### Display Information
 
-## Package Files
+To check playback, enable **Show statistics** on the **Renderer** tab and **Show Edition information** under **Edition Extended**. The compact panel shows **Present** (measured presentation rate), **Sync** (timing offset), and a buffer timeline when available.
+
+- **Show debug diagnostics** adds timing and buffer details to the Edition panel.
+- **Show OSD** briefly shows active enhancements, the upscale resolution, or the MFG target FPS. The target can differ from **Present**. The statistics panel takes priority while visible.
+- **Show optical flow** draws MFG motion arrows from the current source frame to the previous one.
+
+### Video Enhancement
+
+**Enable video enhancement** turns all four SDR effects on or off while keeping their saved strengths. Set any effect to **0%** to disable it individually.
+
+| Control | Effect |
+| --- | --- |
+| **Color Enhancement** | Applies the SVDLUT color grade. |
+| **Memory Color** | Adjusts colors such as sky and foliage. |
+| **Skin Tone** | Adjusts skin tones independently. |
+| **Adaptive Tone** | Adjusts contrast for the current shot. |
+
+### VR Projection
+
+This group appears when Edition finds an `.ini` profile in `VRProfiles/` next to `MPCVRMFG64.ax`.
+
+For supported progressive SDR full side-by-side fisheye video, enable **Fisheye to flat** and choose the left or right eye for a flat 16:9 view. Use **Vertical framing** to look up (negative) or down (positive). **Reprojection** controls how the view moves. At 0% the image shifts after projection. At 100% the camera tilts instead.
+
+## Package files
 
 | File | Purpose |
 | --- | --- |
 | `MPCVRMFG64.ax` | DirectShow video renderer |
-| `Install_MPCVR_64.cmd` | Registers the renderer |
-| `Uninstall_MPCVR_64.cmd` | Removes the registration |
+| `Install_MPCVR_64.cmd` and `Uninstall_MPCVR_64.cmd` | Register or unregister the renderer |
 | `edition/nvngx_dlss.dll` | NVIDIA runtime for DLSS SR and DLAA |
 | `edition/nvngx_dlssg.dll` | NVIDIA runtime for frame generation |
 | `edition/mpcvrmfg_nvngx.dll` | Edition bridge for frame generation |
-| `edition/DirectML.dll` | DirectML runtime for SVDLUT and optional depth estimation |
+| `edition/DirectML.dll` | DirectML runtime for SVDLUT |
+| `edition/svdlut-fivek-srgb.dmlgraph` | Color Enhancement graph |
+| `VRProfiles/*.ini` | VR projection profiles |
 | [`LICENSE.md`](LICENSE.md) | Project license and third-party notices |
 
-## Optional research depth
-
-The optional Depth Pro 2-S 352×192 W4 mixed FP16 resources are for non-commercial scientific research or academic development under the [Apple model agreement](LICENSE-Apple-DepthPro2.txt). See [RESEARCH-ONLY.txt](RESEARCH-ONLY.txt) for attribution and the changes made for DirectML.
-
-For permitted research, open **Edition Extended**, choose **Both**, **DLSS SR Only**, or **MFG Only** under **Depth use**, and select **Apply**. Enable the corresponding DLSS feature and reopen the video if needed. Depth estimation starts disabled on new installations. If upgrading from a version before 0.3.0, select a depth mode again for research. DLSS SR, DLAA, and MFG use neutral depth when estimation is disabled or unavailable.
-
-Keep the matching **dp2-s-w4-352x192-fp16.dmlgraph** and **depthpro2-s-fp16.dmlweights** in **edition/** and retain the Apple agreement and research notice with them.
-
-
-## References
-
-- [Depth converter guide](https://github.com/kannagi0303/MPC-VR-Edition/blob/main/build-support/depth/README.md)
-- [Releases and source code](https://github.com/kannagi0303/MPC-VR-Edition/releases)
+[Releases](https://github.com/kannagi0303/MPC-VR-Edition/releases) · [Source code](https://github.com/kannagi0303/MPC-VR-Edition)

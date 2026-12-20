@@ -553,6 +553,7 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
     bool timingEligible = false;
     bool resumeAfterSaving = false;
     bool lowMotionCandidate = false;
+    mfg::DifferenceTiles motionTiles;
     if (checkFrames) {
         const auto difference = m_mfgDecodedDifference.Take(m_pDeviceContext, timestamp, m_mfgLowMotionEnabled);
         if (mfg::SourceCadenceTrace().Enabled()) {
@@ -635,6 +636,10 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         m_mfgRepeatHold = duplicate && (m_mfgRepeatHold || !shortSpan);
         timingEligible = difference != mfg::FrameDifference::Cut &&
             !duplicate && (!repeatPending || repeatBridge) && !m_mfgLowMotionActive && !m_mfgRepeatHold;
+        if (!projected && !m_iRotation && !m_bFlip && !DepthOverlayEnabled() &&
+            !repeatPending && !resumeAfterSaving && !duplicate && changed && !m_mfgRepeatHold) {
+            motionTiles = m_mfgDecodedDifference.BorrowTiles(priorOriginalPts, timestamp);
+        }
         m_mfgDecodedDifference.KeepCurrent(timestamp);
     } else {
         if (m_mfgPendingRepeats.load(std::memory_order_relaxed) || m_mfgRepeatHold) m_mfg.ResetHistory();
@@ -843,7 +848,8 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         // gap from an already bypassed repeat.
         const unsigned requestedMultiplier = autoMode && !repeatBridge
             ? std::min(std::max(effective, targetSlots), mfg::MaxMultiplier) : effective;
-        const mfg::FrameGeometry geometry{sourcePicture, frameSource, displayPicture};
+        const mfg::FrameGeometry geometry{sourcePicture, frameSource, displayPicture,
+            motionTiles.view ? &motionTiles : nullptr};
         generated = primed && m_mfg.Generate(m_pDevice, m_pDeviceContext, image,
             requestedMultiplier, timestamp, batch, false, lowMotionCandidate, depth ? &*depth : nullptr,
             &geometry);
@@ -1185,6 +1191,25 @@ HRESULT CDX11VideoProcessor::RenderMfgVideo(const mfg::FrameSurface& surface, bo
     D3D11_TEXTURE2D_DESC presentDesc{};target->GetDesc(&presentDesc);
     const CRect sourceRect(0,0,texture.desc.Width,texture.desc.Height);
     const CRect displayRect(0,0,presentDesc.Width,presentDesc.Height);
+    // Fuse the repair with the existing 1:1 output draw, including RGBA -> BGRA.
+    // Never bypass a pending post-MFG upscaler, transform or resize.
+    if (surface.repair.mask && sourceRect == displayRect &&
+        (videoOnlyInput ? targetPicture == displayRect : !nativeInput)) {
+        const auto repair = m_mfg.PrepareRepair(surface);
+        if (repair.shader) {
+            m_pDeviceContext->PSSetShaderResources(1, 4, repair.inputs);
+            const auto hr = TextureCopyRect(texture, target, sourceRect, displayRect,
+                                            repair.shader, repair.constants, 0, false);
+            ID3D11ShaderResourceView* empty[4]{};
+            m_pDeviceContext->PSSetShaderResources(1, 4, empty);
+            if (SUCCEEDED(hr)) {
+                if (mfg::SourceCadenceTrace().Enabled())
+                    mfg::SourceCadenceTrace().Record("ab_repair", GetPreciseTick(), timestamp, -1,
+                        surface.serial, surface.index, 0, 0, 0, false, 0, hr);
+                return hr;
+            }
+        }
+    }
     if (videoOnlyInput && targetPicture == displayRect && sourceRect == displayRect &&
         texture.desc.Format == presentDesc.Format) {
         m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);

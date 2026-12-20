@@ -3,6 +3,7 @@
 #include "Session.h"
 #include "Runtime.h"
 #include "MotionShaders.h"
+#include "MotionCorrection.h"
 #include "Edition/FixedShaderBytecode.h"
 #include "GpuBankTimeline.h"
 #include "BankSelection.h"
@@ -130,6 +131,9 @@ struct Session::Impl {
     // Do not reuse a single sourceCopy for frames still queued to Present.
     struct Bank {
         std::shared_ptr<OriginalSnapshot> original;
+        // A bank retains both endpoints until its last generated phase is consumed.
+        std::shared_ptr<OriginalSnapshot> repairPrevious;
+        RepairMask repairMask;
         Shared real,depth,motion;
         PictureTexture activePicture;
         std::array<Shared,MaxGenerated> generated;
@@ -181,6 +185,10 @@ struct Session::Impl {
     uint64_t serial=0,value=0,pendingValue=0,inputValue=0,presentValue=0;
     int64_t previous=-1;
     FlowMotionCheck motionCheck;
+    MotionCorrection motionCorrection;
+    FrameRepair repair;
+    std::shared_ptr<OriginalSnapshot> lastOriginal;
+    bool motionCorrectionSubmitted = false;
     bool pending=false,asyncProducer=AsyncProducerEnabled();HANDLE event=nullptr;
     mpcvr::edition::PlaybackCancellation::Ticket cancellation;
     uint64_t busyFallbacks=0;
@@ -419,6 +427,7 @@ struct Session::Impl {
         // Skipping an interpolation interval still invalidates optical-flow
         // history. Do not mistake independent capture for timeline continuity.
         previous=-1;
+        lastOriginal.reset();
         depthActive = false;
         flow.Reset();
         return true;
@@ -430,6 +439,7 @@ struct Session::Impl {
     }
     bool Generate(ID3D11Texture2D* image,int64_t timestamp,Batch& batch,bool inspectMotion,const DepthInput* depth,
         const FrameGeometry* geometry) {
+        motionCorrectionSubmitted = false;
         const bool reset=previous<0||timestamp<=previous||timestamp-previous>2500000;
         depthActive = false;
         if (reset) {
@@ -463,6 +473,10 @@ struct Session::Impl {
         struct Restore {ID3D11DeviceContext1* c;ID3DDeviceContextState* old;~Restore(){c->SwapDeviceContextState(old,nullptr);}} restore{context.Get(),saved.Get()};
         // Keep the original at its full resolution while NGX operates on its
         // downscaled copy. This snapshot is retained by the frame queue.
+        // Recycle the retired pair's A if the next bank still holds this B.
+        if (bank.original.use_count() > 1 && bank.repairPrevious.use_count() == 1)
+            bank.original = std::move(bank.repairPrevious);
+        bank.repairPrevious.reset();
         Capture(bank,image);
         if (depth && depth->captureSource) depth->source.Update(device11.Get(), context.Get(), bank.original->view.Get(),
             depth->picture, depth->modelSize, timestamp);
@@ -505,7 +519,19 @@ struct Session::Impl {
         }
         const FLOAT flat[4]={.5f,0,0,0},none[4]={0,0,0,0};
         if(hasFlow) {
-            srvs[1]=flow.ForwardFlow();context->PSSetShaderResources(0,2,srvs);
+            srvs[1] = flow.ForwardFlow();
+            if (geometry && geometry->differences && !resetPicture && EqualRect(&picture, &visible)) {
+                srvs[1] = motionCorrection.Filter(device11.Get(), context.Get(), flow, active, *geometry, picture, previous, timestamp);
+                motionCorrectionSubmitted = srvs[1] != flow.ForwardFlow();
+                // The borrowed tiles and raw OFA field are valid only during Generate.
+                if (motionCorrectionSubmitted && lastOriginal && flow.GridSize() == 4 &&
+                    w == sourceW && h == sourceH &&
+                    (format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
+                    repair.Build(device11.Get(), context.Get(), bank.repairMask, *geometry,
+                                 flow.ForwardFlow(), active, w, h))
+                    bank.repairPrevious = lastOriginal;
+            }
+            context->PSSetShaderResources(0,2,srvs);
             context->PSSetShaderResources(6,1,&active);
             target=bank.motion.rtv.Get();context->OMSetRenderTargets(1,&target,nullptr);
             context->PSSetShader(vectors.Get(),nullptr,0);context->Draw(3,0);
@@ -577,6 +603,7 @@ struct Session::Impl {
         bank.motionPrevious = previous;
         bank.motionCurrent = timestamp;
         batch={serial,bank.valid ? multiplier-1 : 0,previous,timestamp,bank.original};
+        lastOriginal = accepted ? bank.original : nullptr;
         previous=accepted ? timestamp : -1;
         if(!accepted) depthActive=false;
         return true;
@@ -758,6 +785,7 @@ void Session::ResetHistory() {
     if(failed_){Reset();return;}
     if (impl_) {
         impl_->previous = -1;
+        impl_->lastOriginal.reset();
         impl_->flow.Reset();
         impl_->motionCheck.Reset();
         ResetDepthHistory();
@@ -828,7 +856,10 @@ bool Session::Generate(ID3D11Device1* device,ID3D11DeviceContext1* context,ID3D1
         status_=L"MFG x"+std::to_wstring(multiplier)+L"; internal "+
             std::to_wstring(impl_->w)+L"x"+std::to_wstring(impl_->h)+
             L" from "+std::to_wstring(impl_->sourceW)+L"x"+std::to_wstring(impl_->sourceH)+
-            L"; generated "+std::to_wstring(batch.generated)+L"; "+impl_->runtime.Status();return ok;
+            L"; generated "+std::to_wstring(batch.generated)+L"; "+impl_->runtime.Status();
+        if (geometry)
+            status_ += impl_->motionCorrectionSubmitted ? L"; motion filter auto" : L"; motion filter bypass";
+        return ok;
     }catch(const std::exception& e) {
         const bool cancelled = cancellation_ && cancellation_->Cancelled();
         const std::string what=e.what();status_=std::wstring(what.begin(),what.end());
@@ -890,10 +921,21 @@ FrameSurface Session::Frame(uint64_t serial,unsigned index,int64_t current) cons
             if(!bank.timeline.ProducerReady(impl_->fence->GetCompletedValue()))
                 return {nullptr,nullptr,true};
             if(!impl_->CheckBank(const_cast<Impl::Bank&>(bank))) return {};
-            return {bank.generated[index].d11.Get(),bank.generated[index].srv.Get(),false};
+            FrameSurface surface{bank.generated[index].d11.Get(),bank.generated[index].srv.Get()};
+            surface.serial = serial;
+            surface.index = index;
+            if (bank.repairPrevious) {
+                surface.repair = {&bank.repairMask, bank.repairPrevious->view.Get(),
+                    bank.original->view.Get(), float(index + 1) / float(bank.generatedCount + 1)};
+            }
+            return surface;
         }
     }
     return {};
+}
+RepairOutput Session::PrepareRepair(const FrameSurface& frame) {
+    if (!impl_ || !frame.repair.mask) return {};
+    return impl_->repair.Prepare(impl_->context.Get(), frame.repair, frame.view);
 }
 MotionOverlay Session::OverlayMotion(uint64_t serial, int64_t pts) const {
     if (!impl_ || !serial) return {};

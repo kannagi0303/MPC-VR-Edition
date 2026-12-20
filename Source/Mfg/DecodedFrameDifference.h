@@ -10,6 +10,12 @@ namespace mfg {
 
 enum class FrameDifference { Unknown, Different, Duplicate, Cut, LowMotion };
 
+struct DifferenceTiles {
+    ID3D11ShaderResourceView* view = nullptr;
+    RECT visible{};
+    int64_t previous = -1, current = -1;
+};
+
 // Compares the decoded planes before any temporal upscaling. The GPU reads
 // the visible picture; the CPU reads only the reduction counters.
 class DecodedFrameDifference {
@@ -18,6 +24,9 @@ class DecodedFrameDifference {
     struct Picture {
         ComPtr<ID3D11Texture2D> texture;
         ComPtr<ID3D11ShaderResourceView> luma, chroma;
+        // Stay with the actual retained texture even across skipped repeats.
+        int64_t pts = -1;
+        RECT visible{};
     };
 
     ComPtr<ID3D11Device1> device_;
@@ -34,6 +43,7 @@ class DecodedFrameDifference {
     UINT width_ = 0, height_ = 0;
     DXGI_FORMAT format_ = DXGI_FORMAT_UNKNOWN;
     bool ready_ = false, pending_ = false, gpuAnchor_ = false, cpuAnchor_ = false;
+    bool tilesAvailable_ = false;
     HRESULT readbackResult_ = S_FALSE;
     int64_t previousPts_ = -1, pendingPts_ = -1;
     uint64_t pixels_ = 0;
@@ -48,6 +58,7 @@ public:
     void Reset() {
         previousPts_ = pendingPts_ = cpuPreviousPts_ = cpuPendingPts_ = -1;
         pending_ = gpuAnchor_ = cpuAnchor_ = false;
+        tilesAvailable_ = false;
         consecutiveBusy_ = 0;
     }
     void Submit(ID3D11Device1* device, ID3D11DeviceContext1* context, ID3D11Texture2D* source,
@@ -55,6 +66,9 @@ public:
     void SubmitCpuNv12(const BYTE* source, size_t pitch, size_t height, const RECT& visible, int64_t pts,
                        bool measureLowMotion);
     FrameDifference Take(ID3D11DeviceContext1* context, int64_t pts, bool measureLowMotion);
+    // Borrow after Take, before KeepCurrent. Issue reads on the same immediate
+    // context before the next Submit or Reset. Never retain in a queued batch.
+    DifferenceTiles BorrowTiles(int64_t previous, int64_t current) const;
     // Only a retained original becomes the reference for later comparisons.
     void KeepCurrent(int64_t pts);
     HRESULT ReadbackResult() const { return readbackResult_; }

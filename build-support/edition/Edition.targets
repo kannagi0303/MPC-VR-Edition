@@ -17,6 +17,47 @@
       <AdditionalIncludeDirectories>$(SolutionDir)vendor\nvidia\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <ClCompile Include="Mfg\Session.cpp" />
+    <ClInclude Include="Mfg\FrameRepair.h" />
+    <ClCompile Include="Mfg\FrameRepair.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <None Include="Mfg\RepairCommon.hlsli" />
+    <FxCompile Include="Mfg\RepairMask.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)RepairMaskBytecode.h</HeaderFileOutput>
+      <VariableName>RepairMaskCS</VariableName>
+      <ObjectFileOutput>$(IntDir)RepairMask.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\RepairSeeds.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)RepairSeedsBytecode.h</HeaderFileOutput>
+      <VariableName>RepairSeedsCS</VariableName>
+      <ObjectFileOutput>$(IntDir)RepairSeeds.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\RepairOutput.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)RepairOutputBytecode.h</HeaderFileOutput>
+      <VariableName>RepairOutputPS</VariableName>
+      <ObjectFileOutput>$(IntDir)RepairOutput.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\MotionCorrection.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)MotionCorrectionBytecode.h</HeaderFileOutput>
+      <VariableName>MfgCorrectionCS</VariableName>
+      <ObjectFileOutput>$(IntDir)MotionCorrection.cso</ObjectFileOutput>
+    </FxCompile>
+    <ClInclude Include="Mfg\MotionCorrection.h" />
+    <ClCompile Include="Mfg\MotionCorrection.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
     <ClCompile Include="Mfg\DecodedFrameDifference.cpp" />
     <ClCompile Include="Mfg\FlowMotionCheck.cpp" />
     <ClCompile Include="Mfg\PresentationThread.cpp">

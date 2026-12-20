@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <atomic>
 #include "FlowMotionCheck.h"
+#include "FrameRepair.h"
 #include "../Edition/PlaybackCancellation.h"
 class CDepth;
 
@@ -33,10 +34,12 @@ struct DepthInput {
     bool captureSource = true;
     bool applyDepth = true;
 };
+struct DifferenceTiles;
 struct FrameGeometry {
     RECT picture; // video rectangle in MFG input pixels
     RECT crop;    // decoder source crop
     RECT present; // video rectangle in presentation pixels
+    const DifferenceTiles* differences = nullptr; // Borrowed only during Generate.
 };
 struct Batch {
     uint64_t serial=0;
@@ -50,6 +53,9 @@ struct FrameSurface {
     ID3D11Texture2D* texture=nullptr;
     ID3D11ShaderResourceView* view=nullptr;
     bool pending=false; // GPU producer has not signalled completion yet
+    RepairInput repair{};
+    uint64_t serial = 0;
+    unsigned index = 0; // Trace identity only for a generated repair draw.
 };
 struct MotionOverlay {
     ID3D11ShaderResourceView* view = nullptr;
@@ -100,6 +106,7 @@ public:
     // No presentation lock or CPU fence wait is performed here.
     bool Ready(uint64_t serial,unsigned index) const;
     FrameSurface Frame(uint64_t serial,unsigned index,int64_t current = -1) const;
+    RepairOutput PrepareRepair(const FrameSurface& frame);
     MotionOverlay OverlayMotion(uint64_t serial, int64_t pts) const;
     // Mark the generated bank as consumed AFTER D3D11 presentation work is
     // enqueued. The producer waits for this fence before reusing its outputs.

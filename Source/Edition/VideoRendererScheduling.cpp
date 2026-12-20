@@ -495,6 +495,16 @@ std::optional<HRESULT> CMpcVideoRenderer::ReceiveCompletedSample(IMediaSample* s
                         CancelNotification();
                         return S_OK;
                     }
+                    // PrepareReceive has already observed this source PTS for cadence.
+                    // Avoid paying for SR on a frame we cannot present in time.
+                    if (dx11->SkipOverdueOriginal(pts, discontinuity)) {
+                        dx11->FinishEarlyOriginal();
+                        dx11->RecycleCompletedFrame(std::move(*dx11->m_completedTarget));
+                        dx11->m_completedTarget.reset();
+                        ClearPendingSample();
+                        CancelNotification();
+                        return S_OK;
+                    }
                     HRESULT hr;
                     try {
                         hr = dx11->RenderCompletedSample(sample);
