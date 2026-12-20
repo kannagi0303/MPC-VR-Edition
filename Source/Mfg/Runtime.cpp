@@ -121,6 +121,7 @@ struct Runtime::Impl {
     Destroy destroy=nullptr;
     ShimInit si=nullptr; ShimPopulate sp=nullptr; ShimCreate sc=nullptr; ShimEval se=nullptr; ShimRelease sr=nullptr,ss=nullptr;
     unsigned maximum=1,width=0,height=0; bool initialized=false,hdr=false;
+    unsigned char requestedPreset=0;
     unsigned populateMaximum=0, createMaximum=0;
     bool ada=false, adaAdapted=false, adaImageReused=false;
     unsigned refusedCount=0;
@@ -135,7 +136,9 @@ struct Runtime::Impl {
         const auto describe = [](unsigned generated) -> std::wstring {
             return generated ? L"x" + std::to_wstring(generated + 1) : L"unreported";
         };
-        return L"310.9.1; cap " + describe(Available()) +
+        return L"310.9.16; cap " + describe(Available()) +
+            (requestedPreset == 'C' ? L"; Preset C requested" :
+             requestedPreset == 'A' ? L"; Preset A requested" : L"; NVIDIA default") +
             (adaImageReused ? L" (Ada adapted, reused DLL image)" :
                 adaAdapted ? L" (Ada adapted)" : ada ? L" (Ada adaptation unavailable)" : L"") +
             L"; Populate " + describe(populateMaximum) + L"; Create " + describe(createMaximum) +
@@ -178,7 +181,7 @@ bool Runtime::Open(ID3D12Device* device) {
         return false;
     }
     // Exact NVIDIA-signed Manager native runtime, independently inventoried.
-    if(!Hash(p->file,"FF6E90EB78B827927DFF5B4ECC6B1C870C2E9BCA29ED9F48C7D348CC9E170B82")) {
+    if(!Hash(p->file,"8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7")) {
         status_=L"MFG: edition\\nvngx_dlssg.dll hash mismatch"; return false;
     }
     p->module=LoadLibraryExW(dll.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -249,7 +252,7 @@ bool Runtime::Open(ID3D12Device* device) {
     status_=p->CapabilityStatus()+L"; initialized";
     impl_=std::move(p); return true;
 }
-bool Runtime::Create(ID3D12GraphicsCommandList* list,unsigned width,unsigned height,DXGI_FORMAT format) {
+bool Runtime::Create(ID3D12GraphicsCommandList* list,unsigned width,unsigned height,DXGI_FORMAT format,unsigned char preset) {
     if(!impl_||!list||!width||!height) return false;
     auto& p=*impl_; if(p.feature) return false;
     auto s=p.params; s->Reset();
@@ -259,6 +262,13 @@ bool Runtime::Create(ID3D12GraphicsCommandList* list,unsigned width,unsigned hei
     s->Set(NVSDK_NGX_DLSSG_Parameter_InternalWidth,width);
     s->Set(NVSDK_NGX_DLSSG_Parameter_InternalHeight,height);
     s->Set(NVSDK_NGX_DLSSG_Parameter_DynamicResolution,0u);
+    // Leave the default path untouched. NGX has no effective-preset query in this SDK.
+    p.requestedPreset = preset;
+    if (preset == 'A' || preset == 'C') {
+        // Video has no separate HUD-less scene and UI plane for recomposition.
+        s->Set(NVSDK_NGX_DLSSG_Parameter_UserInterfaceRecompositionEnabled, 0u);
+        s->Set(NVSDK_NGX_DLSSG_Parameter_LiteCandidateBlendingEnabled, preset == 'C' ? 1u : 0u);
+    }
     const auto r=SafeCreate(p.sc,p.create,list,s,&p.feature);
     if(NVSDK_NGX_FAILED(r)||!p.feature) {status_=Error(L"CreateFeature",r);return false;}
     p.width=width;p.height=height;p.hdr=format==DXGI_FORMAT_R10G10B10A2_UNORM;

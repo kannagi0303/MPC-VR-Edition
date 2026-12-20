@@ -70,12 +70,14 @@ CDX11VideoProcessor::EditionConfiguration CDX11VideoProcessor::ConfigureEdition(
         FinishEarlyOriginal();
     }
 	const bool jvrModeChanged = jvrFlatView != m_jvrFlatView;
-	if (processingMode != m_mfgProcessingMode ||
+	const bool presetChanged = m_mfg.RequestedPreset() != config.MfgPreset();
+	if (processingMode != m_mfgProcessingMode || (m_mfgMultiplier && presetChanged) ||
 		(m_mfgMultiplier && (srChanged || overlayChanged || jvrModeChanged) && m_pFilter->GetActive())) {
 		SwitchMfgUpscaleSlot(processingMode);
 	} else if (overlayChanged) {
 		m_dlssSR.ResetHistory();
 	}
+	m_mfg.SetPreset(config.MfgPreset());
 	// Only a change of the independent OSD setting restarts its session.
 	// Result changes are observed by DrawFeatureStatus; geometry/history changes do not rearm it.
 	if (m_showEditionOsd.load(std::memory_order_relaxed) != !config.bHideEditionOsd) ResetFeatureStatus();
@@ -234,6 +236,7 @@ void CDX11VideoProcessor::InitializeEdition(Settings_t& config)
 	ApplyJvrPlaybackMode(config, m_jvrFlatView);
 	ConfigureJvrProjection(config);
 	m_mfgMultiplier=(config.bUseD3D11 ? config.iMfgMultiplier : 0);m_rtVideoDelay=config.iVideoDelay*10000LL;
+	m_mfg.SetPreset(config.MfgPreset());
     m_mfgProcessingMode = config.iMfgProcessingMode <= 1 ? config.iMfgProcessingMode : 0;
 	m_useDepthSr = config.bUseZipDepthSr;
 	m_useDepthMfg = config.bUseZipDepthMfg;

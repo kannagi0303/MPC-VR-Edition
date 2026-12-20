@@ -114,7 +114,16 @@
 	bool bWaitForExtendedStartup = false; // Reuses the retired pulldown slot.
 	bool bMfgLowMotion = false;
 	bool bUseZipDepthSr = false;
-	unsigned char reservedMfgOriginalProtection = {}; // Legacy Settings_t slot.
+	// Preserve the byte and its old name for Settings_t compatibility.
+	unsigned char reservedMfgOriginalProtection = {};
+	// Letter codes keep old numeric protection values on the NVIDIA default.
+	unsigned char MfgPreset() const {
+		const auto value = reservedMfgOriginalProtection;
+		return value == 'A' || value == 'C' ? value : 0;
+	}
+	void SetMfgPreset(unsigned value) {
+		reservedMfgOriginalProtection = value == 'A' || value == 'C' ? static_cast<unsigned char>(value) : 0;
+	}
 	bool bShowDepthOverlay = false;
 	bool bUseZipDepthMfg = false; // Reuses the retired one-byte opacity slot.
 	bool bAdaptiveMfgDepth = false;
@@ -140,6 +149,7 @@
 	void SetEditionDefaults() {
 		iMfgMultiplier = 0;
 		iMfgProcessingMode = 0;
+		SetMfgPreset(0);
 		bWaitForExtendedStartup = false;
 		bShowFeatureBadges = true;
 		bHideEditionOsd = false;

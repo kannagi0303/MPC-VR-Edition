@@ -71,6 +71,9 @@ HRESULT VerifySavedSettings(CRegKey& key, const Settings_t& sets)
 	if (read != ERROR_SUCCESS) return HRESULT_FROM_WIN32(read);
 	DWORD savedMode = 0;
 	if (key.QueryDWORDValue(L"MfgProcessingMode", savedMode) != ERROR_SUCCESS) return E_FAIL;
+	DWORD savedPreset = 0;
+	if (key.QueryDWORDValue(L"MfgPreset", savedPreset) != ERROR_SUCCESS ||
+		savedPreset != static_cast<DWORD>(sets.MfgPreset())) return E_FAIL;
 	DWORD savedStartup = 0;
 	if (key.QueryDWORDValue(L"WaitForExtendedStartup", savedStartup) != ERROR_SUCCESS) return E_FAIL;
 	DWORD savedDepthMode = 0;

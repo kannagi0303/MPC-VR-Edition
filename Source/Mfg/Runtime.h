@@ -24,7 +24,7 @@ public:
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
     bool Open(ID3D12Device* device);
-    bool Create(ID3D12GraphicsCommandList* list, unsigned width, unsigned height, DXGI_FORMAT format);
+    bool Create(ID3D12GraphicsCommandList* list, unsigned width, unsigned height, DXGI_FORMAT format, unsigned char preset);
     Evaluation Evaluate(ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resource* depth,
         ID3D12Resource* motion, const std::array<ID3D12Resource*, MaxGenerated>& outputs,
         const std::array<ID3D12Resource*, MaxGenerated>& disabled, unsigned multiplier, bool reset);
