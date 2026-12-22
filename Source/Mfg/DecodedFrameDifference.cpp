@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
 #include "DecodedFrameDifference.h"
+#include "Nv12DifferenceAvx2.h"
+#include "Utils/CPUInfo.h"
 #include "Times.h"
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -172,7 +174,7 @@ unsigned PixelDifference(const BYTE* a, const BYTE* b, const BYTE* uvA, const BY
     const unsigned luma = std::abs(int(a[x]) - b[x]);
     const unsigned u = std::abs(int(uvA[chroma]) - uvB[chroma]);
     const unsigned v = std::abs(int(uvA[chroma + 1]) - uvB[chroma + 1]);
-    return std::max({luma, u, v});
+    return std::max(luma, std::max(u, v));
 }
 
 __m128i ByteDifferences(const BYTE* a, const BYTE* b)
@@ -188,14 +190,48 @@ __m128i OverThreshold(__m128i delta, char threshold)
     return _mm_andnot_si128(_mm_cmpeq_epi8(excess, _mm_setzero_si128()), _mm_set1_epi8(1));
 }
 
-struct LocalDifference {
-    unsigned sum = 0;
-    unsigned over16 = 0;
-
-    LocalDifference operator+(LocalDifference other) const {
-        return {sum + other.sum, over16 + other.over16};
+void MeasureUpTo16(const BYTE* previous, const BYTE* current, const BYTE* previousChroma,
+                   const BYTE* currentChroma, size_t pitch, LONG left, LONG right, LONG top, LONG bottom,
+                   LocalDifference* tiles, uint64_t& over8Total)
+{
+    const auto zero = _mm_setzero_si128();
+    const bool useSimd = right - left == 16 && !(left & 1);
+    auto sums = zero;
+    auto over8 = zero;
+    auto over16 = zero;
+    for (LONG y = top; y < bottom; ++y) {
+        const auto* a = previous + y * pitch;
+        const auto* b = current + y * pitch;
+        const auto* uvA = previousChroma + (y / 2) * pitch;
+        const auto* uvB = currentChroma + (y / 2) * pitch;
+        if (useSimd) {
+            // NV12 stores one U/V pair for every two luma samples.
+            const auto uv = ByteDifferences(uvA + left, uvB + left);
+            const auto uvMax = _mm_and_si128(_mm_max_epu8(uv, _mm_srli_epi16(uv, 8)), _mm_set1_epi16(0xff));
+            const auto delta = _mm_max_epu8(ByteDifferences(a + left, b + left),
+                _mm_or_si128(uvMax, _mm_slli_epi16(uvMax, 8)));
+            sums = _mm_add_epi64(sums, _mm_sad_epu8(delta, zero));
+            over8 = _mm_add_epi8(over8, OverThreshold(delta, 8));
+            over16 = _mm_add_epi8(over16, OverThreshold(delta, 16));
+            continue;
+        }
+        for (LONG x = left; x < right; ++x) {
+            const auto delta = PixelDifference(a, b, uvA, uvB, x);
+            auto& tile = tiles[(x - left) / 8];
+            tile.sum += delta;
+            over8Total += delta > 8;
+            tile.over16 += delta > 16;
+        }
     }
-};
+    if (useSimd) {
+        const auto count8 = _mm_sad_epu8(over8, zero);
+        const auto count16 = _mm_sad_epu8(over16, zero);
+        over8Total += unsigned(_mm_cvtsi128_si32(count8) + _mm_cvtsi128_si32(_mm_srli_si128(count8, 8)));
+        tiles[0] = {unsigned(_mm_cvtsi128_si32(sums)), unsigned(_mm_cvtsi128_si32(count16))};
+        tiles[1] = {unsigned(_mm_cvtsi128_si32(_mm_srli_si128(sums, 8))),
+                    unsigned(_mm_cvtsi128_si32(_mm_srli_si128(count16, 8)))};
+    }
+}
 
 FrameDifference CompareCpuNv12(const BYTE* previous, const BYTE* current, size_t pitch,
                               size_t height, const RECT& visible, bool measureLowMotion)
@@ -217,50 +253,22 @@ FrameDifference CompareCpuNv12(const BYTE* previous, const BYTE* current, size_t
     DifferenceMetrics metrics;
     unsigned largestTileSum = 0;
     unsigned largestTileOver16 = 0;
-    const auto zero = _mm_setzero_si128();
+    const bool useAvx2 = !(visible.left & 1) && CPUInfo::HaveAVX2();
     std::array<LocalDifference, D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION / 8> previousRow{};
     // Keep one row of tile totals so each pixel is compared only once.
     for (LONG top = visible.top; top < visible.bottom; top += 8) {
         LocalDifference leftTile, aboveLeft;
         const LONG bottom = std::min(top + 8, visible.bottom);
-        for (LONG left = visible.left; left < visible.right; left += 16) {
-            LocalDifference tiles[2]{};
-            const LONG right = std::min(left + 16, visible.right);
-            const bool useSimd = right - left == 16 && !(left & 1);
-            auto sums = zero;
-            auto over8 = zero;
-            auto over16 = zero;
-            for (LONG y = top; y < bottom; ++y) {
-                const auto* a = previous + y * pitch;
-                const auto* b = current + y * pitch;
-                const auto* uvA = previousChroma + (y / 2) * pitch;
-                const auto* uvB = currentChroma + (y / 2) * pitch;
-                if (useSimd) {
-                    // NV12 stores one U/V pair for every two luma samples.
-                    const auto uv = ByteDifferences(uvA + left, uvB + left);
-                    const auto uvMax = _mm_and_si128(_mm_max_epu8(uv, _mm_srli_epi16(uv, 8)), _mm_set1_epi16(0xff));
-                    const auto delta = _mm_max_epu8(ByteDifferences(a + left, b + left),
-                        _mm_or_si128(uvMax, _mm_slli_epi16(uvMax, 8)));
-                    sums = _mm_add_epi64(sums, _mm_sad_epu8(delta, zero));
-                    over8 = _mm_add_epi8(over8, OverThreshold(delta, 8));
-                    over16 = _mm_add_epi8(over16, OverThreshold(delta, 16));
-                    continue;
-                }
-                for (LONG x = left; x < right; ++x) {
-                    const auto delta = PixelDifference(a, b, uvA, uvB, x);
-                    auto& tile = tiles[(x - left) / 8];
-                    tile.sum += delta;
-                    metrics.over8 += delta > 8;
-                    tile.over16 += delta > 16;
-                }
-            }
-            if (useSimd) {
-                const auto count8 = _mm_sad_epu8(over8, zero);
-                const auto count16 = _mm_sad_epu8(over16, zero);
-                metrics.over8 += unsigned(_mm_cvtsi128_si32(count8) + _mm_cvtsi128_si32(_mm_srli_si128(count8, 8)));
-                tiles[0] = {unsigned(_mm_cvtsi128_si32(sums)), unsigned(_mm_cvtsi128_si32(count16))};
-                tiles[1] = {unsigned(_mm_cvtsi128_si32(_mm_srli_si128(sums, 8))),
-                            unsigned(_mm_cvtsi128_si32(_mm_srli_si128(count16, 8)))};
+        for (LONG left = visible.left; left < visible.right;) {
+            LocalDifference tiles[4]{};
+            const bool wide = useAvx2 && visible.right - left >= 32;
+            const LONG right = wide ? left + 32 : std::min(left + 16, visible.right);
+            if (wide) {
+                metrics.over8 += MeasureNv12TilesAvx2(previous + left, current + left,
+                    previousChroma + left, currentChroma + left, pitch, top, bottom - top, tiles);
+            } else {
+                MeasureUpTo16(previous, current, previousChroma, currentChroma,
+                    pitch, left, right, top, bottom, tiles, metrics.over8);
             }
             for (LONG i = 0; i * 8 < right - left; ++i) {
                 auto& above = previousRow[(left - visible.left) / 8 + i];
@@ -276,6 +284,7 @@ FrameDifference CompareCpuNv12(const BYTE* previous, const BYTE* current, size_t
             }
             if (ClassifyDifference(metrics, pixels, largestTileSum, largestTileOver16, measureLowMotion) == FrameDifference::Different)
                 return FrameDifference::Different;
+            left = right;
         }
     }
     return ClassifyDifference(metrics, pixels, largestTileSum, largestTileOver16, measureLowMotion);

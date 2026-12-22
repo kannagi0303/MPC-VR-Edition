@@ -281,6 +281,15 @@
       ]
     },
     {
+      "path": "Source/Utils/CPUInfo.cpp",
+      "maxAdded": 1,
+      "maxRemoved": 1,
+      "reason": "HaveAVX must report the OS-validated AVX bit independently of AVX2.",
+      "roles": [
+        "native-compatibility"
+      ]
+    },
+    {
       "path": "Source/resource.h",
       "maxAdded": 12,
       "maxRemoved": 3,

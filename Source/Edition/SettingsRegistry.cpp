@@ -119,7 +119,12 @@ void ReadSettings(CRegKey& key, Settings_t& sets)
 	// Upgrade old combined preference only when the new independent key is absent.
 	sets.bHideEditionOsd = key.QueryDWORDValue(L"ShowEditionOSD", dw) == ERROR_SUCCESS
 		? dw == 0 : !sets.bShowFeatureBadges;
+	if (!sets.bHideEditionOsd) {
+		const bool valid = key.QueryDWORDValue(L"PlaybackBadgeCorner", dw) == ERROR_SUCCESS && dw >= 1 && dw <= 4;
+		sets.SetBadgePosition(valid ? dw : 1);
+	}
 	sets.bShowEditionDetails = key.QueryDWORDValue(L"ShowEditionDetails", dw) == ERROR_SUCCESS && dw != 0;
+	sets.SetShowStartupLogo(key.QueryDWORDValue(L"ShowStartupLogo", dw) != ERROR_SUCCESS || dw != 0);
 #ifdef _WIN64
 	// The DLSS 5 NR snippet is x64 only.
 	if (ERROR_SUCCESS == key.QueryDWORDValue(OPT_DlssNR, dw)) {
@@ -276,6 +281,8 @@ void WriteSettings(CRegKey& key, const Settings_t& sets)
 	key.SetDWORDValue(L"ShowFeatureBadges", sets.bShowFeatureBadges);
 	key.SetDWORDValue(L"ShowEditionDetails", sets.bShowEditionDetails);
 	key.SetDWORDValue(L"ShowEditionOSD", !sets.bHideEditionOsd);
+	key.SetDWORDValue(L"PlaybackBadgeCorner", sets.BadgePosition());
+	key.SetDWORDValue(L"ShowStartupLogo", sets.ShowStartupLogo());
 #ifdef _WIN64
 	key.SetDWORDValue(OPT_DlssNR,              sets.bDlssNR);
 	key.SetDWORDValue(OPT_DlssNRStyle,         sets.iDlssNRStyle);

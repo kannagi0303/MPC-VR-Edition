@@ -125,7 +125,7 @@ static const int nCPUFeatures = GetCPUInfo();
 static const bool bSSSE3 = !!(nCPUFeatures & CPUInfo::CPU_SSSE3);
 static const bool bSSE41 = !!(nCPUFeatures & CPUInfo::CPU_SSE41);
 static const bool bSSE42 = !!(nCPUFeatures & CPUInfo::CPU_SSE42);
-static const bool bAVX   = !!(nCPUFeatures & CPUInfo::CPU_AVX2);
+static const bool bAVX   = !!(nCPUFeatures & CPUInfo::CPU_AVX);
 static const bool bAVX2  = !!(nCPUFeatures & CPUInfo::CPU_AVX2);
 
 static DWORD GetProcessorNumber()

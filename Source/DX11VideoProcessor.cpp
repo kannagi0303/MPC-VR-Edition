@@ -390,7 +390,7 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	InitializeEdition(config);
 	m_bShowStats           = config.bShowStats;
 	m_showFeatureStatus.store(config.bShowFeatureBadges, std::memory_order_relaxed);
-	m_showEditionOsd.store(!config.bHideEditionOsd, std::memory_order_relaxed);
+	m_badgePosition.store(config.BadgePosition(), std::memory_order_relaxed);
 	m_iResizeStats         = config.iResizeStats;
 	m_iTexFormat           = config.iTexFormat;
 	m_VPFormats            = config.VPFmts;
@@ -732,9 +732,6 @@ void CDX11VideoProcessor::ReleaseDevice()
     m_visualTimeline = {};
     m_cachedStatisticsTick = 0;
 	m_Font3D.InvalidateDeviceObjects();
-    m_featureOsdFont.InvalidateDeviceObjects();
-    m_featureOsdBackground.InvalidateDeviceObjects();
-    m_featureOsdResourceStatus = S_FALSE;
 	m_Rect3D.InvalidateDeviceObjects();
 
 	m_Underlay.InvalidateDeviceObjects();
@@ -2109,7 +2106,6 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 		return FALSE;
 	}
 
-    ResetFeatureStatus();
 	ResetSvdLutHistory();
 	ReleaseVP();
 
@@ -4300,7 +4296,7 @@ void CDX11VideoProcessor::Configure(const Settings_t& requested)
 	// settings that do not require preparation
 	m_bShowStats           = config.bShowStats;
 	m_showFeatureStatus.store(config.bShowFeatureBadges, std::memory_order_relaxed);
-	m_showEditionOsd.store(!config.bHideEditionOsd, std::memory_order_relaxed);
+	m_badgePosition.store(config.BadgePosition(), std::memory_order_relaxed);
 	m_bDeintDouble         = config.bDeintDouble;
 	m_bInterpolateAt50pct  = config.bInterpolateAt50pct;
 	m_bVBlankBeforePresent = config.bVBlankBeforePresent;

@@ -86,7 +86,12 @@ HRESULT VerifySavedSettings(CRegKey& key, const Settings_t& sets)
 		key.QueryDWORDValue(L"SvdLutStrength", savedSvdLutStrength) != ERROR_SUCCESS) return E_FAIL;
 	DWORD savedDepthOverlay = 0;
 	if (key.QueryDWORDValue(L"ShowDepthOverlay", savedDepthOverlay) != ERROR_SUCCESS) return E_FAIL;
-	DWORD savedOsd = 0;
+	DWORD savedOsd = 0, corner = 0;
+	if (key.QueryDWORDValue(L"PlaybackBadgeCorner", corner) != ERROR_SUCCESS ||
+		corner != sets.BadgePosition()) return E_FAIL;
+	DWORD savedLogo = 0;
+	if (key.QueryDWORDValue(L"ShowStartupLogo", savedLogo) != ERROR_SUCCESS ||
+		savedLogo != static_cast<DWORD>(sets.ShowStartupLogo())) return E_FAIL;
 	if (key.QueryDWORDValue(L"ShowEditionOSD", savedOsd) != ERROR_SUCCESS) return E_FAIL;
 	DWORD savedLowMotion = 1, savedDepth3D = 1;
 	if (key.QueryDWORDValue(L"MfgLowMotion", savedLowMotion) != ERROR_SUCCESS ||

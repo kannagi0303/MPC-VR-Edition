@@ -130,7 +130,7 @@ void CMpcVideoRenderer::CompleteEditionPause(HRESULT hr, FILTER_STATE previous)
 		if (auto* dx11 = dynamic_cast<CDX11VideoProcessor*>(m_VideoProcessor.get()))
 			dx11->InvalidateCompletedBackBuffer();
 		if (m_filterState == State_Paused && m_bValidBuffer &&
-			m_VideoProcessor->Type() == VP_DX11 && (!m_Sets.bHideEditionOsd || m_Sets.bShowFeatureBadges || m_Sets.bShowStats)) {
+			m_VideoProcessor->Type() == VP_DX11 && (m_Sets.ShowStartupLogo() || !m_Sets.bHideEditionOsd || m_Sets.bShowFeatureBadges || m_Sets.bShowStats)) {
 			Redraw();
 		}
 	}

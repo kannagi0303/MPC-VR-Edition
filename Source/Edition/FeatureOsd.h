@@ -1,104 +1,76 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
-#include <string>
 
 namespace edition::osd {
-// Presentation only. FPS is a planned cadence, other effects are latched
-// observations. Neither is a scheduler input or per-picture quality guarantee.
-enum Flag : unsigned { Color=1, Tone=2, Memory=4, Skin=8, Flat=16 };
+// One-based atlas rows, shared with EditionBadges.cs and PlaybackBadges.hlsl.
+enum class Kind : unsigned { None, Sr, Dlaa, Vsr, Mfg, Flow, Tone, Memory, Color, Skin, Flat };
+constexpr unsigned Bit(Kind k) { return 1u << unsigned(k); }
 struct Size {
     int w=0, h=0;
     bool operator==(const Size&) const = default;
     explicit operator bool() const { return w>0 && h>0; }
 };
-struct Result {
+struct Badge {
+    Kind kind{};
     Size input{}, output{};
-    int fromFps=0, toFps=0;
-    unsigned flags=0;
-    bool operator==(const Result&) const = default;
-    bool Empty() const { return !output && !toFps && !flags; }
+    int target=0, sourceFps=0; // nominal rates, locked together at page entry
 };
-struct Request {
-    int srMode=0, srLimit=0;
-    unsigned mfg=0, flags=0;
-    int targetFromFps=0, targetToFps=0;
-    bool operator==(const Request&) const = default;
-};
-inline bool Upscaled(Size in, Size out) {
-    return in && out && out.w>=in.w && out.h>=in.h && out!=in;
-}
 inline int RoundedFps(double fps) {
     return std::isfinite(fps) && fps>=1.0 && fps<=1000.0 ? int(std::lround(fps)) : 0;
 }
-inline void SetCadence(Result& r, double source, double refresh, unsigned multiplier) {
-    if (multiplier<2 || !RoundedFps(source) || !RoundedFps(refresh)) return;
-    const int from=RoundedFps(source), to=RoundedFps((std::min)(source*multiplier,refresh));
-    if (to>from) { r.fromFps=from; r.toFps=to; }
+inline int CadenceTarget(double source, double refresh, unsigned multiplier) {
+    if (multiplier<2 || !RoundedFps(source) || !RoundedFps(refresh)) return 0;
+    const int to=RoundedFps((std::min)(source*multiplier,refresh));
+    return to>RoundedFps(source) ? to : 0;
 }
-inline std::wstring FormatSize(Size s) { return std::to_wstring(s.w)+L"x"+std::to_wstring(s.h); }
-inline std::wstring MainText(const Result& r) {
-    const bool scale=Upscaled(r.input,r.output), fps=r.toFps>r.fromFps && r.fromFps>0;
-    std::wstring left=scale?FormatSize(r.input):L"", right=scale?FormatSize(r.output):L"";
-    std::wstring from=fps?std::to_wstring(r.fromFps)+L"fps":L"", to=fps?std::to_wstring(r.toFps)+L"fps":L"";
-    const auto width=(std::max)(left.size(),from.size());
-    std::wstring text;
-    if (scale) text=left+std::wstring(width-left.size(),L' ')+L" -> "+right;
-    if (fps) {
-        if (scale) text+=L'\n';
-        text+=from+std::wstring(width-from.size(),L' ')+L" -> "+to;
-    }
-    return text;
+inline Badge ScaleBadge(Size in, Size out, bool dlss) {
+    if (!in || !out || out.w<in.w || out.h<in.h) return {};
+    if (in==out) return dlss ? Badge{Kind::Dlaa,in,out} : Badge{};
+    return {dlss ? Kind::Sr : Kind::Vsr,in,out};
 }
-inline std::wstring IndicatorText(unsigned flags) {
-    std::wstring text;
-    auto add=[&](unsigned bit,const wchar_t* name) { if (flags&bit) { if (!text.empty()) text+=L"  "; text+=name; } };
-    add(Flat,L"2D"); add(Color,L"COLOR"); add(Tone,L"TONE"); add(Memory,L"MEMORY"); add(Skin,L"SKIN");
-    return text;
+inline int Resolution(Size s) {
+    if (s.w==3840 && s.h==2160) return -4;
+    if (s.w==7680 && s.h==4320) return -8;
+    return s.h;
 }
-class Notice {
-public:
-    static constexpr uint64_t SettleMs=600, HoldMs=5000;
-    void Reset() { *this={}; }
-    // Explicit settings removals apply immediately. Transient lack of evidence
-    // (seek, scene cut, resize, a temporary fallback) cannot rearm the notice.
-    void Observe(Request request, const Result& observed, uint64_t now) {
-        if (request!=request_) {
-            auto prune=[&](Result& r) {
-                if (request.srMode!=request_.srMode || request.srLimit!=request_.srLimit ||
-                    ((request.flags^request_.flags)&Flat)) { r.input={}; r.output={}; }
-                if (request.mfg!=request_.mfg || request.targetFromFps!=request_.targetFromFps ||
-                    request.targetToFps!=request_.targetToFps) { r.fromFps=0; r.toFps=0; }
-                r.flags &= request.flags;
-            };
-            prune(ready_); prune(shown_); request_=request;
-            if (shown_.Empty()) { until_=0; displaying_=false; }
-        }
-        Result next=ready_;
-        if (!next.output && request.srMode && Upscaled(observed.input,observed.output)) {
-            next.input=observed.input; next.output=observed.output;
-        }
-        if (!next.toFps && request.mfg && observed.toFps>observed.fromFps && observed.fromFps>0) {
-            next.fromFps=observed.fromFps; next.toFps=observed.toFps;
-        }
-        next.flags |= observed.flags & request.flags;
-        if (next!=ready_) { ready_=next; since_=now; pending_=true; }
-        if (ready_==shown_) pending_=false;
-        if (pending_ && now>=since_ && now-since_>=SettleMs) {
-            shown_=ready_; pending_=false; displaying_=!shown_.Empty(); until_=0;
-        }
-    }
-    Result Visible(uint64_t now) const {
-        return displaying_ && (!until_ || now<until_) ? shown_ : Result{};
-    }
-    void Suppress() { displaying_=false; until_=0; }
-    void Drawn(uint64_t now) { if (displaying_ && !until_) until_=now+HoldMs; }
-private:
-    Request request_{};
-    Result ready_{}, shown_{};
-    uint64_t since_=0, until_=0;
-    bool pending_=false, displaying_=false;
+struct Page {
+    Badge first{}, second{}, third{};
+    uint64_t start=0;
+    unsigned corner=1;
+    unsigned Count() const { return third.kind!=Kind::None ? 3 : second.kind!=Kind::None ? 2 : 1; }
 };
-}
+
+// Freeze the predicted route once per run. The first presentation after the
+// logo starts a continuous timeline; no activation probes or late replays.
+class Sequence {
+    std::array<Badge,7> slots{};
+    unsigned count=0;
+    uint64_t epoch=0;
+    bool started=false;
+public:
+    static constexpr unsigned PageMs=2800;
+    void Plan(const std::array<Badge,7>& predicted) {
+        *this={};
+        unsigned seen=0;
+        for (const auto& b:predicted) {
+            if (b.kind==Kind::None || (seen & Bit(b.kind))) continue;
+            slots[count++]=b;
+            seen|=Bit(b.kind);
+        }
+    }
+    Page Next(uint64_t now, unsigned corner) {
+        if (!corner) count=0;
+        if (!count) return {};
+        if (!started) { epoch=now; started=true; }
+        const auto index=(now-epoch)/PageMs;
+        if (index*3>=count) { count=0; return {}; }
+        const size_t i=size_t(index*3);
+        return {slots[i],i+1<count ? slots[i+1] : Badge{},i+2<count ? slots[i+2] : Badge{},
+                epoch+index*PageMs,corner};
+    }
+};
+} // namespace edition::osd

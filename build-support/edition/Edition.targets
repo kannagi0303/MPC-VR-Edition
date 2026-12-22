@@ -94,6 +94,15 @@
     <ClInclude Include="DLSS\SvdLutModel.inc" />
     <ClInclude Include="DLSS\SvdLutShader.h" />
     <ClInclude Include="Edition\SvdLutInput.h" />
+    <!-- Keep AVX2 instructions out of the baseline dispatcher, even at link time. -->
+    <ClInclude Include="Edition\RgbaAvx2.h" />
+    <ClInclude Include="Mfg\Nv12DifferenceAvx2.h" />
+    <ClCompile Include="Edition\SvdLutInputAvx2.cpp;Edition\AdaptiveToneAvx2.cpp;Mfg\Nv12DifferenceAvx2.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <FloatingPointModel>Precise</FloatingPointModel>
+    </ClCompile>
     <ClInclude Include="Edition\SuccessfulValueCache.h" />
     <ClInclude Include="Edition\FixedShaderBytecode.h" />
     <ClInclude Include="Edition\SvdLutB2AdaptiveLuma.h" />
@@ -124,6 +133,27 @@
     <ClCompile Include="Edition\DX11Lifecycle.cpp" />
     <ClCompile Include="Edition\DX11Presentation.cpp" />
     <ClCompile Include="Edition\DX11FeatureStatus.cpp" />
+    <ClCompile Include="Edition\DX11StartupMark.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <FxCompile Include="Edition\StartupMark.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)StartupMarkBytecode.h</HeaderFileOutput>
+      <VariableName>StartupMarkPS</VariableName>
+      <ObjectFileOutput>$(IntDir)StartupMark.cso</ObjectFileOutput>
+    </FxCompile>
+    <None Include="Edition\StartupMark.rle" />
+    <None Include="Edition\PlaybackBadges.rle" />
+    <FxCompile Include="Edition\PlaybackBadges.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)PlaybackBadgesBytecode.h</HeaderFileOutput>
+      <VariableName>PlaybackBadgesPS</VariableName>
+      <ObjectFileOutput>$(IntDir)PlaybackBadges.cso</ObjectFileOutput>
+    </FxCompile>
     <ClInclude Include="Edition\FeatureOsd.h" />
     <ClCompile Include="Edition\VideoRendererScheduling.cpp" />
     <ClCompile Include="Edition\VideoRendererLifecycle.cpp" />

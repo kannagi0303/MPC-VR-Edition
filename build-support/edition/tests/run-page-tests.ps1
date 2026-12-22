@@ -134,7 +134,7 @@ $visualStats = Read-Production 'Source/Edition/DX11Statistics.cpp'
 Fixture VisualStatisticsDraw ((Method $visualStats 'void CDX11VideoProcessor::RefreshEditionTimelineResources(') +
     (Method $visualStats 'void CDX11VideoProcessor::DrawEditionTimeline('))
 $featureOsd = Read-Production 'Source/Edition/DX11FeatureStatus.cpp'
-Fixture FeatureOsdDraw ((Method $featureOsd 'void CDX11VideoProcessor::ResetFeatureStatus(') +
+Fixture FeatureOsdDraw ((Method $featureOsd 'void CDX11VideoProcessor::PlanPlaybackBadges(') +
     (Method $featureOsd 'LONG CDX11VideoProcessor::DrawFeatureStatus('))
 Fixture DxgiClassification (Fragment (Read-Production 'Source/Edition/DX11Statistics.cpp') 'const auto previousCount = m_mfgDxgiLastPresentCount;' 'm_mfgRateTick=rateTick;')
 $depthHeader = Read-Production 'Source/Depth/Depth.h'

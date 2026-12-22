@@ -5,6 +5,7 @@
 namespace edition::adaptive_tone {
 constexpr unsigned SampleWidth=256, SampleHeight=144, TileSize=8, AnchorSamples=10;
 struct Observation { Histogram histogram{}; std::array<float,TileSize*TileSize*3> tiles{}; };
+Observation ReadObservationAvx2(const float* pixels, size_t strideFloats);
 inline Observation ReadObservation(const float* pixels, size_t strideFloats) {
     Observation o;
     for(unsigned y=0;y<SampleHeight;++y) for(unsigned x=0;x<SampleWidth;++x) {

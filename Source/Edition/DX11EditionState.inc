@@ -340,17 +340,31 @@
     void ResetMfgPostVsr();
 
     std::atomic<bool> m_showFeatureStatus{true};
-    std::atomic<bool> m_showEditionOsd{true};
+    std::atomic<unsigned> m_badgePosition{1};
+    std::atomic<bool> m_showStartupLogo{true};
+    struct MarkResources {
+        CComPtr<ID3D11ShaderResourceView> mask;
+        CComPtr<ID3D11PixelShader> shader;
+        CComPtr<ID3D11Buffer> constants;
+        CComPtr<ID3D11SamplerState> sampler;
+        bool failed = false;
+    } m_startupMark, m_badgeMark;
+    struct BadgeBackdrop {
+        CComPtr<ID3D11Texture2D> texture;
+        CComPtr<ID3D11ShaderResourceView> view;
+        UINT width=0, height=0;
+        DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
+    } m_badgeBackdrop;
+    unsigned m_startupMarkRun = ~0u;
+    uint64_t m_startupMarkStart = 0;
+    bool m_startupMarkDone = true;
+    bool CreateMark(MarkResources& mark, bool badges);
+    LONG DrawMark(ID3D11Texture2D* target, uint64_t elapsed, const edition::osd::Page* page);
+    LONG DrawStartupMark(ID3D11Texture2D* target, unsigned run, uint64_t now);
     std::mutex m_featureStatusMutex;
-    edition::osd::Notice m_featureNotice;
-    // Independent, lazily created corner-OSD objects; never resize the Statistics atlas.
-    CD3D11Font m_featureOsdFont;
-    CD3D11Rectangle m_featureOsdBackground;
-    HRESULT m_featureOsdResourceStatus = S_FALSE; // pending until first visible notice
-    uint64_t m_featureStatusLastPerceptual = 0;
-    unsigned m_featureStatusOsdRun = 0;
-    bool m_featureProjectionReady = false; // successful projection preparation, RendererLock
-    void ResetFeatureStatus();
+    edition::osd::Sequence m_badgeSequence;
+    unsigned m_featureStatusOsdRun = ~0u;
+    void PlanPlaybackBadges();
     LONG DrawFeatureStatus(ID3D11Texture2D* target);
     LONG m_statsFeatureOffset = 0;
     // Rate-limit Statistics text formatting; drawing stays in the existing OSD pass.

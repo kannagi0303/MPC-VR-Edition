@@ -1,14 +1,16 @@
-# MPC Video Renderer Edition
+# ![MPC Video Renderer Edition](assets/edition.gif)
 
-MPC Video Renderer Edition adds NVIDIA DLSS frame generation, upscaling, SDR color controls, and VR projection to [MPC Video Renderer](https://github.com/Aleksoid1978/VideoRenderer).
+**MPC Video Renderer Edition** adds DLSS and optical flow frame generation, upscaling, SDR color controls, and VR projection to [MPC Video Renderer](https://github.com/Aleksoid1978/VideoRenderer).
 
-Download [MPC-VR-Edition](https://github.com/kannagi0303/MPC-VR-Edition/releases)
+**Download [MPC-VR-Edition](https://github.com/kannagi0303/MPC-VR-Edition/releases)**
 
-Read the [research wiki](https://github.com/kannagi0303/MPC-VR-Edition/wiki)
+[![DLSS SR, DLAA, RTX VSR, DLSS MFG, Optical Flow, Adaptive Tone, Memory Color, Color Enhancement, Skin Tone and VR Projection](assets/technology-badges.png)](#playback-settings)
+
+[Installation](#installation) · [Playback guide](../build-support/README.dist.md) · [Playback badges](#playback-badges-and-statistics) · [Research wiki](https://github.com/kannagi0303/MPC-VR-Edition/wiki)
 
 ## Installation
 
-Use **Windows x64** and a player that supports MPC Video Renderer, such as MPC-BE x64. DLSS requires a compatible NVIDIA RTX GPU and driver.
+Use **Windows x64** and a player that supports MPC Video Renderer, such as MPC-BE x64. DLSS and optical flow frame generation require a compatible NVIDIA RTX GPU and driver.
 
 > [!IMPORTANT]
 > Edition and the original MPC Video Renderer share the same DirectShow CLSID. Only one can be registered at a time.
@@ -22,14 +24,16 @@ To uninstall, run `Uninstall_MPCVR_64.cmd` as administrator. To switch back to t
 
 ## Playback settings
 
-See the [playback guide](../build-support/README.dist.md) for setup and update instructions.
-
 ### Frame generation and upscaling
+
+Under **Edition Extended**, turn on **Enable frame generation (Auto)** and choose an **Engine**. Edition uses the source frame rate and display refresh rate to set the target.
 
 | Setting | What it does |
 | --- | --- |
-| **DLSS Multi Frame Generation (MFG)** | Adds frames based on video timestamps and the display refresh rate. Edition can skip repeated frames when MFG can fill the gap. |
-| **DLSS SR / DLAA** | Sets the largest source resolution eligible for DLSS. For 8-bit SDR video, Edition uses Super Resolution when upscaling and DLAA at 1:1. |
+| **DLSS MFG** | NVIDIA DLSS Multi Frame Generation adds intermediate frames and can fill gaps left by repeated frames. |
+| **Optical Flow** | Uses motion in both directions to interpolate the full picture without running DLSS MFG. |
+| **DLSS SR / DLAA** | Sets the largest source resolution eligible for DLSS. For 8-bit SDR video, Edition uses Super Resolution when upscaling and DLAA at native resolution. |
+| **RTX Video Super Resolution** | Upscales video through the NVIDIA video processor. Select it under **Super resolution** on the **Renderer** tab with DLSS SR / DLAA disabled. |
 | **Order** | Choose **Upscale then MFG** to give MFG a larger image or **MFG then upscale** to work at source size when supported. Both orders support DLSS SR or RTX Video Super Resolution on compatible playback paths. |
 | **Startup** | **Play first** (default) starts playback while features load. **Wait for Extended** prepares enabled MFG and DLSS SR features before playback. MFG needs two source frames to start. |
 
@@ -46,11 +50,16 @@ Use **Enable video enhancement** to switch all four effects on or off without lo
 | **Skin Tone** | Adjusts skin tones independently. |
 | **Adaptive Tone** | Adjusts contrast for the current shot. |
 
-### Display information
+### Playback badges and statistics
 
-- **Show statistics** on the **Renderer** tab opens the statistics panel. Turn on **Show Edition information** for the compact view and buffer timeline. **Show debug diagnostics** adds timing and buffer details.
-- **Show OSD** briefly shows active enhancements and the MFG target FPS. To check the actual presentation rate, look for **Present** in the Edition statistics. The statistics panel takes priority over the OSD.
-- **Show optical flow** draws MFG motion arrows.
+At the start of playback, Edition shows the features it expects to use for the video. The badges appear once, up to three at a time. A label such as **24 → 60 FPS** shows the source rate and the target. To check the actual presentation rate, look for **Present** in the statistics.
+
+Under **Edition Extended → Display & Diagnostics** you can choose what appears on screen.
+
+- **Badges** places the badges in any corner or turns them off. The default is **Top left**.
+- **Show startup logo** controls the title animation separately. If you turn it off, the badges appear immediately.
+- **Show Edition statistics** adds the compact view and buffer timeline when **Show statistics** is enabled on the **Renderer** tab. **Show debug diagnostics** adds timing and buffer details.
+- **Show optical flow** draws motion arrows over the video.
 
 ### VR projection
 
