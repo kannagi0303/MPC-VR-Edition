@@ -29,6 +29,7 @@ bool CDX11VideoProcessor::AdaptiveToneSupported() const {
 bool CDX11VideoProcessor::OptionalColorSupported() const {return AdaptiveToneSupported();}
 void CDX11VideoProcessor::ResetAdaptiveTone(bool release) {
     auto& a=m_adaptiveTone;
+    m_sceneAnalysis = {};
     a.shot.Reset(); a.requestPts=a.uploadedPts=INVALID_TIME; a.allowDraw=a.applied=a.sourceComposition=false;
     // An old asynchronous copy may still own this staging allocation. On seek
     // leave it pending, but discard its result; reuse only after DO_NOT_WAIT succeeds.
@@ -114,6 +115,8 @@ void CDX11VideoProcessor::PollAdaptiveTone(REFERENCE_TIME pts,REFERENCE_TIME pri
         if(a.capturePts!=INVALID_TIME && map.RowPitch>=SampleWidth*4*sizeof(float)) {
             const auto sample=ReadObservation(static_cast<const float*>(map.pData),map.RowPitch/sizeof(float));
             if(AdaptiveToneSupported()) {
+                if (!a.capturePrimed && a.sourceComposition)
+                    m_sceneAnalysis.observed.emplace(a.capturePts, sample);
                 a.shot.Observe(sample,a.capturePts,a.captureAfterSuspend,a.capturePrimed?pts:INVALID_TIME);
             }
         }
@@ -249,9 +252,8 @@ float CDX11VideoProcessor::AdaptiveToneWeight(REFERENCE_TIME pts) const {
     return m_adaptiveTone.shot.Fade(pts) * (m_pFilter->m_adaptiveTone.load()/100.f);
 }
 
-// VE-SOURCE: only original-frame callers may enter the producer stage.
-// Completed SDR originals are finalized even when controls are zero; a later
-// settings change must not repaint previously queued originals or descendants.
+#include "SceneAnalysis.inc"
+
 bool CDX11VideoProcessor::SourceToneEligible() const {
     return ((m_completingSample && m_completedTarget) || PerceptualEnabled() || OptionalColorSupported()) &&
         !SourceIsHDR() && !m_bVPUseRTXVideoHDR && !m_pPSHalfOUtoInterlace &&
@@ -306,6 +308,15 @@ ID3D11Texture2D* CDX11VideoProcessor::PrepareSourceTone(const Tex2D_t& source, c
         ConfirmEarlyAdaptiveTone(source,visible,pts);
         PollAdaptiveTone(pts);
     }
+    // The completed queue can carry an ungraded SDR picture to the final draw.
+    // Direct, projected and diagnostic routes keep their existing ordering.
+    if (m_completingSample && m_completedTarget && !m_completedTarget->projected &&
+        !CanProjectJvr() && !m_depth3DPreview && !DepthOverlayEnabled() &&
+        (adaptive || m_pFilter->m_videoEnhancement.load())) {
+        StageSceneOriginal(source, visible, pts);
+        return raw;
+    }
+    m_sceneAnalysis.staging = false;
     // Observation queues a readback; it does not change the current shot/curve.
     // Preserve it even on a neutral frame or output allocation failure.
     const auto observeTone=[&] {

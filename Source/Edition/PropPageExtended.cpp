@@ -233,6 +233,7 @@ void CVRMainPPage::SetEditionControls()
 	ComboBox_SelectByItemData(m_extendedPane, IDC_JVR_EYE, m_SetsPP.iJvrEye);
 	UpdateJvrViewLabels();
 
+	ComboBox_SelectByItemData(m_extendedPane, IDC_FRAME_GENERATOR, m_SetsPP.FlowOnly());
 	ComboBox_SelectByItemData(m_extendedPane, IDC_MFG_PRESET, m_SetsPP.MfgPreset());
 	CheckDlgButton(IDC_MFG_MULTIPLIER, m_SetsPP.iMfgMultiplier >= 2 ? BST_CHECKED : BST_UNCHECKED);
 	ComboBox_SelectByItemData(m_extendedPane, IDC_DEPTH_MODE, edition::DepthModeFromSettings(m_SetsPP));
@@ -271,7 +272,8 @@ void CVRMainPPage::EnableEditionControls()
 	}
 	const BOOL bMfgEnabled = m_SetsPP.bUseD3D11 && m_SetsPP.iMfgMultiplier >= 2 && IsWindows10OrGreater();
 	GetDlgItem(IDC_MFG_MULTIPLIER).EnableWindow(m_SetsPP.bUseD3D11 && IsWindows10OrGreater());
-	GetDlgItem(IDC_MFG_PRESET).EnableWindow(bMfgEnabled);
+	GetDlgItem(IDC_MFG_PRESET).EnableWindow(bMfgEnabled && !m_SetsPP.FlowOnly());
+	GetDlgItem(IDC_FRAME_GENERATOR).EnableWindow(bMfgEnabled);
 	GetDlgItem(IDC_MFG_PROCESSING_MODE).EnableWindow(bMfgEnabled);
 	const BOOL canUseDlssSR = m_SetsPP.bUseD3D11 && IsWindows10OrGreater();
 	GetDlgItem(IDC_MFG_FEATURE_BADGES).EnableWindow(m_SetsPP.bUseD3D11);
@@ -286,7 +288,7 @@ void CVRMainPPage::EnableEditionControls()
     }
 	GetDlgItem(IDC_SHOW_MFG_MOTION).EnableWindow(bMfgEnabled);
 	const bool depthAvailable = (srEnabled && m_SetsPP.bUseZipDepthSr) ||
-		(bMfgEnabled && m_SetsPP.bUseZipDepthMfg);
+		(bMfgEnabled && !m_SetsPP.FlowOnly() && m_SetsPP.bUseZipDepthMfg);
 	GetDlgItem(IDC_SHOW_DEPTH_OVERLAY).EnableWindow(depthAvailable);
 	GetDlgItem(IDC_DLSS_SR_SOURCE_LIMIT).EnableWindow(canUseDlssSR);
 }
@@ -383,6 +385,8 @@ HRESULT CVRMainPPage::InitializeEditionControls()
 	SendDlgItemMessageW(IDC_JVR_REPROJECTION, TBM_SETTIC, 0, 100);
 	ComboBox_AddStringData(m_extendedPane, IDC_JVR_EYE, L"Left eye", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_JVR_EYE, L"Right eye", 1);
+	ComboBox_AddStringData(m_extendedPane, IDC_FRAME_GENERATOR, L"DLSS MFG", 0);
+	ComboBox_AddStringData(m_extendedPane, IDC_FRAME_GENERATOR, L"Optical Flow", 1);
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"Default (NVIDIA)", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"A - General", 'A');
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"C - Performance", 'C');
@@ -438,12 +442,13 @@ void CVRMainPPage::AddEditionHints()
 		L"Use the compact Edition playback statistics.");
 	AddHint(IDC_SHOW_EDITION_OSD, L"Briefly show playback improvements after they become available.");
 	AddHint(IDC_EDITION_STATS_DETAILS, L"Show Edition playback diagnostics when Show statistics is enabled.");
+	AddHint(IDC_FRAME_GENERATOR, L"Choose DLSS MFG or full-frame optical flow interpolation. Both use automatic motion correction.");
 	AddHint(IDC_MFG_PRESET,
 		L"Default leaves the choice to NVIDIA. A requests full blending. C requests faster, lighter blending.\n"
 		L"B requires separate scene and UI inputs that video playback does not supply.\n"
 		L"Changing this option restarts MFG. Driver overrides may affect the result.");
 	AddHint(IDC_MFG_MULTIPLIER,
-		L"Enable automatic DLSS Multi Frame Generation (Auto).\n"
+		L"Enable automatic frame generation with DLSS MFG or optical flow.\n"
 		L"Requires Direct3D 11, compatible NVIDIA RTX hardware and drivers.");
 	AddHint(IDC_JVR_FLAT_VIEW,
 		L"Show one eye of progressive SDR Full SBS video using a 16:9 stereographic view.");
@@ -492,6 +497,9 @@ HRESULT CVRMainPPage::ReadEditionControls()
     m_SetsPP.iDlssSRSourceLimit = static_cast<int>(srLimit);
     m_SetsPP.bDlssSR = srLimit != DLSSSR_SOURCE_Disable;
     m_SetsPP.bDlssSRDlaa = m_SetsPP.bDlssSR;
+	const LRESULT generator = ComboBox_GetCurItemData(m_extendedPane, IDC_FRAME_GENERATOR);
+	if (generator != 0 && generator != 1) return E_INVALIDARG;
+	m_SetsPP.SetFlowOnly(generator == 1);
 	const LRESULT preset = ComboBox_GetCurItemData(m_extendedPane, IDC_MFG_PRESET);
 	if (preset != 0 && preset != 'A' && preset != 'C') return E_INVALIDARG;
 	m_SetsPP.SetMfgPreset(static_cast<unsigned>(preset));
@@ -647,6 +655,15 @@ bool CVRMainPPage::OnEditionMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
                 }
                 return (LRESULT)1;
             }
+			if (nID == IDC_FRAME_GENERATOR) {
+				const LRESULT mode = ComboBox_GetCurItemData(m_extendedPane, nID);
+				if ((mode == 0 || mode == 1) && (mode == 1) != m_SetsPP.FlowOnly()) {
+					m_SetsPP.SetFlowOnly(mode == 1);
+					EnableEditionControls();
+					SetDirty();
+				}
+				return (LRESULT)1;
+			}
 			if (nID == IDC_MFG_PRESET) {
 				const LRESULT preset = ComboBox_GetCurItemData(m_extendedPane, nID);
 				if (preset != CB_ERR && preset != m_SetsPP.MfgPreset()) {

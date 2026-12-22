@@ -64,7 +64,8 @@ Tex2D_t* CDX11VideoProcessor::PrepareDlssSR(const CRect& srcRect, const CRect& d
 }
 
 Tex2D_t* CDX11VideoProcessor::EvaluateDlssSR(const Tex2D_t& source, Tex2D_t& input, const CRect& sourceRect,
-                                             REFERENCE_TIME timestamp, float frameTimeMs, bool* overlayInputHandled, bool depthPrepared)
+                                             REFERENCE_TIME timestamp, float frameTimeMs, bool* overlayInputHandled, bool depthPrepared,
+                                             const DepthPhase* phase)
 {
     // [FA-03B | 2026-11-25 15:09 +08:00] Only the original-frame SR route.
     // Input is the existing native-size FP16 NGX surface. Never grade a
@@ -108,10 +109,17 @@ Tex2D_t* CDX11VideoProcessor::EvaluateDlssSR(const Tex2D_t& source, Tex2D_t& inp
 	const bool overlay = sourceFrame && overlayInputHandled && !m_mfgMultiplier &&
 		!depthPrepared && BlendSourceDepthOverlay(input.pTexture, source.pShaderResource, sourceRect, timestamp);
     // Original capture is already submitted or projected; never recapture a
-    // corrected SR input. Generated SR uses the original consumer policy.
+    // corrected SR input. Generated surfaces borrow their pair only for this draw.
 	ID3D11ShaderResourceView* cleanSource = depthPrepared || overlay || sourceTone || originalDepth ? source.pShaderResource.p : nullptr;
+    // Consume all crossed cuts once, even if the first frame of a shot was skipped.
+    const bool knownCut = !sourceFrame && !m_postSrCuts.empty() && m_postSrCuts.front() <= timestamp;
+    if (knownCut) {
+        do {
+            m_postSrCuts.pop_front();
+        } while (!m_postSrCuts.empty() && m_postSrCuts.front() <= timestamp);
+    }
 	auto* output = m_dlssSR.Evaluate(timestamp, frameTimeMs, UsesDepthSr() ? &m_depth : nullptr,
-		sourceFrame, cleanSource);
+		sourceFrame, cleanSource, phase, knownCut);
     // A failed evaluation leaves normal raw fallback in charge. Only a
     // returned SR output carries the upstream decision into MFG/Presenter.
     if(sourceFrame) tone.sourceToneBeforeUpscale=output && sourceTone;

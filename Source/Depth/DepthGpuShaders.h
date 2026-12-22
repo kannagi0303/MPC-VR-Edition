@@ -7,6 +7,7 @@ RWStructuredBuffer<float> Image : register(u0);
 RWStructuredBuffer<float> Prediction : register(u1);
 RWTexture2D<float> Depth : register(u2);
 RWStructuredBuffer<uint> Range : register(u3);
+RWTexture2D<float2> DepthPair : register(u4);
 cbuffer Settings : register(b0) {
     uint HistoryFlags; // bit 0: RGB cut history; bit 1: compatible W4 scale history
     uint ModelWidth;
@@ -168,5 +169,16 @@ void RawNormalize(uint2 pixel : SV_DispatchThreadID) {
     // the common storage convention (near=0.44, far=0.56) for consumers.
     Depth[pixel] = (Range[2] & 1u) && hi > lo && FiniteDepth(v)
         ? StabilizedDepth(v, lo, hi, asfloat(Range[3]), asfloat(Range[4]), asfloat(Range[5])) : 0.5;
+}
+
+[numthreads(8, 8, 1)]
+void RawNormalizePair(uint2 pixel : SV_DispatchThreadID) {
+    const float v = Prediction[pixel.y * ModelWidth + pixel.x];
+    const float lo = asfloat(Range[0]), hi = asfloat(Range[1]);
+    // Preserve RawNormalize in R. Keep the original inverse depth in G for
+    // perspective MFG, sanitizing before interpolation. Zero represents infinity.
+    const float normalized = (Range[2] & 1u) && hi > lo && FiniteDepth(v)
+        ? StabilizedDepth(v, lo, hi, asfloat(Range[3]), asfloat(Range[4]), asfloat(Range[5])) : 0.5;
+    DepthPair[pixel] = float2(normalized, FiniteDepth(v) && v >= 0.0 ? v : 0.0);
 }
 )";

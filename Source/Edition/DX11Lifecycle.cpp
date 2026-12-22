@@ -58,7 +58,7 @@ CDX11VideoProcessor::EditionConfiguration CDX11VideoProcessor::ConfigureEdition(
 	if (m_iVPSuperRes != superRes) m_editionVsr = {};
 	const bool wasUsingDepth = UsesDepthSr() || UsesDepthMfg();
 	const bool useDepth = (config.bUseZipDepthSr && config.bDlssSR) ||
-		(config.bUseZipDepthMfg && mfgMultiplier);
+		((config.bUseZipDepthMfg && !config.FlowOnly()) && mfgMultiplier);
 	const bool overlayChanged = (wasUsingDepth && m_showDepthOverlay) !=
 		(useDepth && config.bShowDepthOverlay);
 	const unsigned processingMode = config.iMfgProcessingMode <= 1 ? config.iMfgProcessingMode : 0;
@@ -70,7 +70,7 @@ CDX11VideoProcessor::EditionConfiguration CDX11VideoProcessor::ConfigureEdition(
         FinishEarlyOriginal();
     }
 	const bool jvrModeChanged = jvrFlatView != m_jvrFlatView;
-	const bool presetChanged = m_mfg.RequestedPreset() != config.MfgPreset();
+	const bool presetChanged = m_mfg.RequestedPreset() != config.MfgPreset() || m_mfg.FlowOnly() != config.FlowOnly();
 	if (processingMode != m_mfgProcessingMode || (m_mfgMultiplier && presetChanged) ||
 		(m_mfgMultiplier && (srChanged || overlayChanged || jvrModeChanged) && m_pFilter->GetActive())) {
 		SwitchMfgUpscaleSlot(processingMode);
@@ -78,6 +78,7 @@ CDX11VideoProcessor::EditionConfiguration CDX11VideoProcessor::ConfigureEdition(
 		m_dlssSR.ResetHistory();
 	}
 	m_mfg.SetPreset(config.MfgPreset());
+	m_mfg.SetFlowOnly(config.FlowOnly());
 	// Only a change of the independent OSD setting restarts its session.
 	// Result changes are observed by DrawFeatureStatus; geometry/history changes do not rearm it.
 	if (m_showEditionOsd.load(std::memory_order_relaxed) != !config.bHideEditionOsd) ResetFeatureStatus();
@@ -122,10 +123,10 @@ CDX11VideoProcessor::EditionConfiguration CDX11VideoProcessor::ConfigureEdition(
 	}
 	if (jvrModeChanged) ResetSvdLutHistory();
 	if (m_useDepthSr != config.bUseZipDepthSr) m_dlssSR.ResetHistory();
-	if (m_useDepthMfg != config.bUseZipDepthMfg)
+	if (m_useDepthMfg != (config.bUseZipDepthMfg && !config.FlowOnly()))
 		m_mfg.ResetDepthHistory();
 	m_useDepthSr = config.bUseZipDepthSr;
-	m_useDepthMfg = config.bUseZipDepthMfg;
+	m_useDepthMfg = (config.bUseZipDepthMfg && !config.FlowOnly());
 	m_showMfgMotion = config.bShowMfgMotion;
 	m_showDepthOverlay = config.bShowDepthOverlay;
 	m_depth3DPreview = config.bDepth3DPreview;
@@ -237,9 +238,10 @@ void CDX11VideoProcessor::InitializeEdition(Settings_t& config)
 	ConfigureJvrProjection(config);
 	m_mfgMultiplier=(config.bUseD3D11 ? config.iMfgMultiplier : 0);m_rtVideoDelay=config.iVideoDelay*10000LL;
 	m_mfg.SetPreset(config.MfgPreset());
+	m_mfg.SetFlowOnly(config.FlowOnly());
     m_mfgProcessingMode = config.iMfgProcessingMode <= 1 ? config.iMfgProcessingMode : 0;
 	m_useDepthSr = config.bUseZipDepthSr;
-	m_useDepthMfg = config.bUseZipDepthMfg;
+	m_useDepthMfg = (config.bUseZipDepthMfg && !config.FlowOnly());
 	m_showMfgMotion = config.bShowMfgMotion;
 	m_showDepthOverlay = config.bShowDepthOverlay;
 	m_depth3DPreview = config.bDepth3DPreview;

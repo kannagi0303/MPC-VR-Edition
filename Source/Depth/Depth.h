@@ -2,6 +2,7 @@
 #pragma once
 
 #include "DepthGpu.h"
+#include "DepthPhase.h"
 #include <array>
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -44,9 +45,11 @@ public:
         const wchar_t* rawMfgCheck = L"not checked";
     };
     static constexpr float OutputDepthSpan = 0.30f;
+    bool HasInverseDepth() const { return m_gpu.HasInverseDepth(); }
     bool DrawEstimate(ID3D11DeviceContext1* context, ID3D11Texture2D* output,
         ID3D11RenderTargetView* target, const RECT& picture, SIZE modelSize,
-        int64_t pts, float frameTimeMs, bool inverted, ID3D11ShaderResourceView* active = nullptr);
+        int64_t pts, float frameTimeMs, bool inverted, ID3D11ShaderResourceView* active = nullptr,
+        std::array<float, 2> inverseToDepth = {}, const DepthPhase* phase = nullptr);
     SIZE TensorSize() const { return m_gpu.ModelSize(); }
     // Depth was captured for precisely this source-content size. The LUT
     // consumer must additionally require a matching output rectangle/frame.

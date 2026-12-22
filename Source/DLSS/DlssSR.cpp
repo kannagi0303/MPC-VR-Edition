@@ -7,6 +7,7 @@
 #include "Depth/Depth.h"
 #include "NgxRuntime.h"
 #include "Mfg/MotionShaders.h"
+#include "Mfg/DlssCaptureCamera.h"
 #include "Edition/FixedShaderBytecode.h"
 #include "SrMotionRefine.h"
 #include "Helper.h"
@@ -102,7 +103,9 @@ struct CDlssSR::Session
 	CComPtr<ID3D11PixelShader> luma, vectors, validatedVectors, costValidatedVectors;
 	CComPtr<ID3D11PixelShader> refinedVectors, refinedCostVectors;
     bool depthActive = false;
+    bool phaseDepthActive = false;
     bool depthIsFlat = true;
+    bool perspectiveDepth = false;
 	CComPtr<ID3D11Buffer> constants;
 	CComPtr<ID3D11RenderTargetView> depthView, motionView;
 	Tex2D_t input, output, depth, motion;
@@ -811,8 +814,16 @@ struct CDlssSR::Session
 	}
 
 	bool Evaluate(REFERENCE_TIME pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame,
-		ID3D11ShaderResourceView* cleanSource, std::unique_lock<std::mutex>& ngxLock)
+		ID3D11ShaderResourceView* cleanSource, const DepthPhase* phase, std::unique_lock<std::mutex>& ngxLock)
 	{
+		// Keep one depth encoding across the whole route, even on a cache miss.
+		const UINT w = input.desc.Width, h = input.desc.Height;
+		const bool usePerspective = depthSource && w >= h && depthSource->HasInverseDepth();
+		if (perspectiveDepth != usePerspective) {
+			perspectiveDepth = usePerspective;
+			validOutput = false;
+			depthIsFlat = false;
+		}
 		if (validOutput && pts >= 0 && pts == lastPts) {
 			return true;
 		}
@@ -840,7 +851,6 @@ struct CDlssSR::Session
 		}
 		ContextStateScope scope(context, state);
 		context->ClearState();
-		const UINT w = input.desc.Width, h = input.desc.Height;
 		const D3D11_VIEWPORT viewport{0, 0, float(w), float(h), 0, 1};
 		context->RSSetViewports(1, &viewport);
 		context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -895,14 +905,19 @@ struct CDlssSR::Session
 			} else {
 				depthSource->PollCompleted();
 			}
-			if (!reset && hasMotion) {
-				depthActive = depthSource->DrawEstimate(context, depth.pTexture, depthView, picture, modelSize, pts, frameTimeMs, false);
+			if (!reset && hasMotion && (!perspectiveDepth || depthSource->MatchesColorSource(LONG(w), LONG(h)))) {
+				// Project the same q as MFG but keep SR's standard (near=0) Z convention.
+				depthActive = depthSource->DrawEstimate(context, depth.pTexture, depthView, picture, modelSize,
+					pts, frameTimeMs, false, nullptr,
+					perspectiveDepth ? framegen::DlssCaptureCamera::ReverseZ : std::array<float, 2>{},
+					perspectiveDepth && !sourceFrame ? phase : nullptr);
 			}
 		}
+		phaseDepthActive = depthActive && perspectiveDepth && !sourceFrame && phase;
 		if (depthActive) {
 			depthIsFlat = false;
 		} else if (!depthIsFlat) {
-			const FLOAT flatDepth[4] = {0.5f, 0, 0, 0};
+			const FLOAT flatDepth[4] = {perspectiveDepth ? 1.f - framegen::DlssCaptureCamera::FlatDepth : 0.5f, 0, 0, 0};
 			context->ClearRenderTargetView(depthView, flatDepth);
 			depthIsFlat = true;
 		}
@@ -1188,7 +1203,8 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 	}
 }
 
-Tex2D_t* CDlssSR::Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame, ID3D11ShaderResourceView* cleanSource)
+Tex2D_t* CDlssSR::Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame, ID3D11ShaderResourceView* cleanSource,
+	const DepthPhase* phase, bool knownCut)
 {
 	std::unique_lock lock(NgxD3D11Lock, std::defer_lock);
 	if (m_session->background) {
@@ -1199,9 +1215,12 @@ Tex2D_t* CDlssSR::Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, 
 	} else {
 		lock.lock();
 	}
+    // Use the existing discontinuity path once. It discards pre-cut thumbnails
+    // before polling, then seeds independent detection with the new shot.
+    if (knownCut) m_session->validOutput = false;
 	const bool trace = !m_session->validOutput && mfg::SourceCadenceTrace().Enabled();
 	const auto start = trace ? GetPreciseTick() : 0;
-	const bool evaluated = m_session->Evaluate(pts, frameTimeMs, depthSource, sourceFrame, cleanSource, lock);
+	const bool evaluated = m_session->Evaluate(pts, frameTimeMs, depthSource, sourceFrame, cleanSource, phase, lock);
 	if (trace) {
 		const auto now = GetPreciseTick();
 		mfg::SourceCadenceTrace().Record("sr_first_output", now, pts, -1, 0, 0, 0, 0, 0, false, 0,
@@ -1280,9 +1299,10 @@ const wchar_t* CDlssSR::Status(const CDepth* depthSource) const
 	if (Active()) {
         if (depthSource) {
             m_statusDetails = m_session->activeStatus + L", depth DirectML";
+            if (m_session->perspectiveDepth) m_statusDetails += L" (perspective)";
             if (m_session->depthActive) {
-                m_statusDetails += depthSource->ForFrame(m_session->lastPts).view
-                    ? L", estimated depth active" : L", reprojecting depth";
+                m_statusDetails += m_session->phaseDepthActive
+                    ? L", A/B phase depth active" : L", estimated depth active";
             } else {
                 m_statusDetails += std::format(L", flat ({})", depthSource->Status());
             }

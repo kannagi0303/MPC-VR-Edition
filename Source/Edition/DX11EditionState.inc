@@ -30,6 +30,8 @@
 	bool m_extendedStartupPending = false;
     bool m_optionalToneTurn = true; // FA-02: fair optional prime order
 	mfg::DecodedFrameDifference m_mfgDecodedDifference;
+    // RendererLock. Producer cuts may arrive ahead of older post-SR draws.
+    std::deque<REFERENCE_TIME> m_postSrCuts;
 	std::atomic<unsigned> m_mfgPendingRepeats{0};
 	bool m_useDepthSr = false;
 	bool m_useDepthMfg = false;
@@ -168,6 +170,45 @@
                              bool completed = false, const CRect* pictureOverride = nullptr,
                              bool svdLutHandled = false, bool alreadyComposited = false,bool original = true);
     void DrawMfgPresentOverlays(ID3D11Texture2D* target, const CRect& picture, REFERENCE_TIME timestamp, uint64_t serial);
+    // Analysis is owned by originals. The display queue retains only the
+    // immutable grade and low-resolution depth snapshots after the first draw.
+    struct SceneGrade {
+        CComPtr<ID3D11ShaderResourceView> lut;
+        std::array<float,3> tone{};
+        edition::adaptive_tone::Curve curve = edition::adaptive_tone::Identity();
+        bool active = false, sealed = false;
+        REFERENCE_TIME start = -1, nextSample = -1;
+        edition::SceneLut samples;
+        edition::adaptive_tone::Shot learner;
+    };
+    struct SceneFrame {
+        REFERENCE_TIME pts = -1;
+        CComPtr<ID3D11ShaderResourceView> depth, farMask;
+        bool rotated = false;
+        std::shared_ptr<SceneGrade> grade;
+    };
+    struct SceneAnalysis {
+        using Observation = edition::adaptive_tone::Observation;
+        using Signature = std::array<float, 8 * 8 * 3>;
+        struct Probe {
+            std::shared_ptr<SceneFrame> frame;
+            std::optional<Observation> observation;
+            bool wantsLut = false;
+        };
+        std::deque<Probe> pending;
+        std::optional<std::pair<REFERENCE_TIME, Observation>> observed;
+        bool staging = false;
+        std::shared_ptr<SceneGrade> current;
+        std::shared_ptr<SceneFrame> previousOriginal;
+        Signature previous{}, anchor{};
+        std::optional<Observation> previousTone;
+        REFERENCE_TIME last = -1, changed = -1;
+        bool signatureReady = false;
+    } m_sceneAnalysis;
+    void AdvanceSceneAnalysis(REFERENCE_TIME deadline = -1);
+    void SealSceneGrade(SceneGrade& grade);
+    bool SceneNeedsLut(REFERENCE_TIME pts, const SceneAnalysis::Signature& signature) const;
+    void StageSceneOriginal(const Tex2D_t& source, const CRect& visible, REFERENCE_TIME pts);
     struct CompletedFrame {
         Tex2D_t image;
         CRect picture;
@@ -178,8 +219,8 @@
         bool videoOnly = false;
         bool projected = false;
         bool presentRetried = false;
-        // [FA-03A | 2026-11-25 14:57 +08:00] Color is baked upstream;
-        // never analyze or grade this original or its synthetic descendants.
+        // Bypass legacy presenter analysis for both baked and deferred frames.
+        std::shared_ptr<SceneFrame> sceneFrame;
         bool sourceColorFinal = false;
     };
     struct CompletedBatch {

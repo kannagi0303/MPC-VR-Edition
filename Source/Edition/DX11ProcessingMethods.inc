@@ -65,7 +65,10 @@
         const CRect& area, const CRect& visible, CPoint offset, REFERENCE_TIME pts,
         int mode, ID3D11ShaderResourceView* lut = nullptr,
         std::array<float, 3> tone = {1.0f, 1.0f, 1.0f}, bool useTone = false,
-        float blend = 1.0f, bool allowDepth = false);
+        float blend = 1.0f, bool allowDepth = false, const SceneFrame* scene = nullptr);
+    void CaptureSceneDepth(SceneFrame& frame, const Tex2D_t& source, const CRect& visible, REFERENCE_TIME pts);
+    HRESULT DrawSceneGrade(const CompletedFrame& frame, ID3D11Texture2D* target,
+        const CRect& picture, bool geometryChanging);
     HRESULT DrawCompletedPerceptual(const CompletedFrame& frame, ID3D11Texture2D* target,
         const CRect& picture, bool geometryChanging);
     void DrawPerceptual(ID3D11Texture2D* target, const CRect& picture, REFERENCE_TIME pts);
@@ -105,5 +108,6 @@
     bool DlssSRSourceAllowed(const CRect* preparedRect = nullptr) const;
 	bool CanDlssSRUpscale(const CRect& srcRect, const CRect& dstRect, bool preparedRgb = false);
 	Tex2D_t* PrepareDlssSR(const CRect& srcRect, const CRect& dstRect, bool afterMfg);
-	Tex2D_t* EvaluateDlssSR(const Tex2D_t& source, Tex2D_t& input, const CRect& sourceRect, REFERENCE_TIME timestamp, float frameTimeMs, bool* overlayInputHandled = nullptr, bool depthPrepared = false);
+	Tex2D_t* EvaluateDlssSR(const Tex2D_t& source, Tex2D_t& input, const CRect& sourceRect, REFERENCE_TIME timestamp, float frameTimeMs, bool* overlayInputHandled = nullptr, bool depthPrepared = false,
+		const DepthPhase* phase = nullptr);
 	Tex2D_t* TryDlssSR(const CRect& srcRect, const CRect& dstRect, bool second, REFERENCE_TIME timestamp, bool* overlayInputHandled, const Tex2D_t* preparedSource);

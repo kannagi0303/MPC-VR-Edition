@@ -42,6 +42,7 @@ public:
     bool CanStart() const;
     unsigned Capacity() const;
     SIZE ModelSize() const;
+    bool HasInverseDepth() const;
     bool SlotBusy(unsigned slot) const;
     ID3D11RenderTargetView* Target(unsigned& bank) const;
     ID3D11ShaderResourceView* View(unsigned slot) const;

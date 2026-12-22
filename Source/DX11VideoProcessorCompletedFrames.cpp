@@ -419,6 +419,7 @@ HRESULT CDX11VideoProcessor::AcquireCompletedTarget(const D3D11_TEXTURE2D_DESC& 
 
 void CDX11VideoProcessor::RecycleCompletedFrame(CompletedFrame&& frame)
 {
+    frame.sceneFrame.reset();
     frame.fence = (std::max)(frame.fence, frame.backBufferReadFence);
     if (m_completedFree.size() < 4 && TextureBytes(frame.image.desc) * 4 < m_completedByteLimit)
         m_completedFree.push_back(std::move(frame));
@@ -448,6 +449,10 @@ bool CDX11VideoProcessor::QueueCompletedFrame(CompletedFrame&& frame)
         mfg::SourceCadenceTrace().Record("completed_enqueue", GetPreciseTick(), frame.pts, -1,
             frame.serial, frame.phase, 0, 0, 0, true, m_mfgLostGenerated, S_OK, 0, frame.due);
     }
+    // Synthetic phases precede B in the queue and belong to A's time interval.
+    if (frame.phase == mfg::MaxGenerated) {
+        m_sceneAnalysis.previousOriginal = frame.sceneFrame;
+    }
     m_completedFrames.push_back(std::move(frame));
     m_completedPresenter.Wake();
     return true;
@@ -467,6 +472,12 @@ bool CDX11VideoProcessor::PrepareCompletedBatch(REFERENCE_TIME stream, bool orig
     const auto future = std::find_if(batch.phases.begin(), batch.phases.end(), [&](const auto& phase) {
         return phase.index != mfg::MaxGenerated && phase.presentationTime > stream;
     });
+    // A speculative Frame() would commit the two-frame fallback. Yield to
+    // the next producer only while already buffered video covers the gap.
+    if (!originalPriority && m_mfg.FlowOnly() && m_mfg.AsyncProducer() &&
+        !m_extendedStartupPending && !m_completedFrames.empty() &&
+        future == batch.phases.begin() && future->presentationTime - stream > 200000 &&
+        m_mfg.GenerationPending(future->serial)) return false;
     if (!originalPriority && future != batch.phases.end() &&
         original.presentationTime - stream > CompletedSubmitLead() &&
         m_mfg.Frame(future->serial, future->index, original.timestamp).pending) return false;
@@ -528,6 +539,9 @@ bool CDX11VideoProcessor::PrepareCompletedBatch(REFERENCE_TIME stream, bool orig
         target.phase = phase.index;
         target.mfg = true;
         target.sourceColorFinal = batch.target.sourceColorFinal;
+        const auto& a = m_sceneAnalysis.previousOriginal;
+        if (batch.target.sceneFrame && a && a->pts <= target.pts && target.pts - a->pts <= UNITS / 4)
+            target.sceneFrame = a;
         sampled = true;
         if (FAILED(RenderMfgVideo(surface, phase.nativeInput, target.image.pTexture, phase.timestamp,
                                   picture, batch.videoOnlyInput, previousFormat, projected, batch.postVsrGeneration)) ||
@@ -1011,10 +1025,18 @@ HRESULT CDX11VideoProcessor::DrawCompletedBackBuffer(const CompletedFrame& frame
     auto& trace = mfg::SourceCadenceTrace();
     const bool tracing = scheduled && trace.Enabled();
     const auto started = tracing ? GetPreciseTick() : 0;
-    // [FA-03A | 2026-11-25 14:57 +08:00] Finalized originals and generated
-    // descendants already contain their color result. Resize/redraw only.
     if(frame.sourceColorFinal) {
-        const auto hr=DrawCompletedVideo(frame,target,picture,geometryChanging);
+        HRESULT hr = S_FALSE;
+        if (frame.sceneFrame) {
+            auto& scene = *frame.sceneFrame;
+            if (!scene.grade) AdvanceSceneAnalysis(scene.pts);
+            if (scene.grade) {
+                // Never wait for missing samples or revise a displayed shot on retry.
+                scene.grade->sealed = true;
+                hr = DrawSceneGrade(frame, target, picture, geometryChanging);
+            }
+        }
+        if (hr != S_OK) hr = DrawCompletedVideo(frame,target,picture,geometryChanging);
         if(tracing) trace.Record("completed_blit",GetPreciseTick(),frame.pts,-1,
             frame.serial,frame.phase,0,0,0,true,m_mfgLostGenerated,hr,GetPreciseTick()-started,frame.due);
         return hr;

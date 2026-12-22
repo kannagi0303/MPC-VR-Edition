@@ -25,9 +25,12 @@ public:
     Runtime& operator=(const Runtime&) = delete;
     bool Open(ID3D12Device* device);
     bool Create(ID3D12GraphicsCommandList* list, unsigned width, unsigned height, DXGI_FORMAT format, unsigned char preset);
+    // Projection and transfer function changes both invalidate interpolation history.
+    [[nodiscard]] bool SetFrameInputs(bool perspectiveDepth, bool colorBuffersHDR);
     Evaluation Evaluate(ID3D12GraphicsCommandList* list, ID3D12Resource* color, ID3D12Resource* depth,
         ID3D12Resource* motion, const std::array<ID3D12Resource*, MaxGenerated>& outputs,
-        const std::array<ID3D12Resource*, MaxGenerated>& disabled, unsigned multiplier, bool reset);
+        const std::array<ID3D12Resource*, MaxGenerated>& disabled, unsigned multiplier, bool reset,
+        unsigned long long backbufferFrameId);
     void Close();
     unsigned Maximum() const;
     unsigned SelectMultiplier(unsigned requested, bool allowRetry) const;

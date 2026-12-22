@@ -8,6 +8,7 @@
 
 struct Tex2D_t;
 class CDepth;
+struct DepthPhase;
 
 // DLSS Super Resolution on the renderer's D3D11 device.
 class CDlssSR
@@ -28,7 +29,8 @@ public:
 	~CDlssSR();
 
 	Tex2D_t* Prepare(ID3D11Device1* device, UINT width, UINT height, UINT outputWidth, UINT outputHeight, bool background);
-	Tex2D_t* Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame, ID3D11ShaderResourceView* cleanSource);
+	Tex2D_t* Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame, ID3D11ShaderResourceView* cleanSource,
+		const DepthPhase* phase = nullptr, bool knownCut = false);
 	bool Preparing() const;
 	void ResetHistory();
 	void Reset();

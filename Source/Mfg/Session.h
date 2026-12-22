@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <atomic>
 #include "FlowMotionCheck.h"
-#include "FrameRepair.h"
+#include "../Depth/DepthPhase.h"
 #include "../Edition/PlaybackCancellation.h"
 class CDepth;
 
@@ -40,6 +40,7 @@ struct FrameGeometry {
     RECT crop;    // decoder source crop
     RECT present; // video rectangle in presentation pixels
     const DifferenceTiles* differences = nullptr; // Borrowed only during Generate.
+    bool colorBuffersHDR = false; // Active PQ output, independent of texture bit depth.
 };
 struct Batch {
     uint64_t serial=0;
@@ -53,9 +54,8 @@ struct FrameSurface {
     ID3D11Texture2D* texture=nullptr;
     ID3D11ShaderResourceView* view=nullptr;
     bool pending=false; // GPU producer has not signalled completion yet
-    RepairInput repair{};
     uint64_t serial = 0;
-    unsigned index = 0; // Trace identity only for a generated repair draw.
+    DepthPhase depthPhase{};
 };
 struct MotionOverlay {
     ID3D11ShaderResourceView* view = nullptr;
@@ -68,6 +68,7 @@ class Session {
     std::unique_ptr<Impl> impl_;
     std::unique_ptr<WarmupJob> warmup_;
     unsigned char preset_ = 0;
+    bool flowOnly_ = false;
     std::wstring status_;
     std::atomic<bool> failed_{false};
     mpcvr::edition::PlaybackCancellation::Ticket cancellation_;
@@ -77,6 +78,13 @@ class Session {
     static void RetireWarmup(std::unique_ptr<WarmupJob> job);
 public:
     Session();~Session();
+    bool FlowOnly() const { return flowOnly_; }
+    void SetFlowOnly(bool enabled) {
+        if (flowOnly_ == enabled) return;
+        FastShutdown();
+        flowOnly_ = enabled;
+        status_.clear();
+    }
     unsigned char RequestedPreset() const { return preset_; }
     // Called after retiring the old playback route. Discard any old warmup too.
     void SetPreset(unsigned char preset) {
@@ -106,7 +114,6 @@ public:
     // No presentation lock or CPU fence wait is performed here.
     bool Ready(uint64_t serial,unsigned index) const;
     FrameSurface Frame(uint64_t serial,unsigned index,int64_t current = -1) const;
-    RepairOutput PrepareRepair(const FrameSurface& frame);
     MotionOverlay OverlayMotion(uint64_t serial, int64_t pts) const;
     // Mark the generated bank as consumed AFTER D3D11 presentation work is
     // enqueued. The producer waits for this fence before reusing its outputs.
