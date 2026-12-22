@@ -121,6 +121,7 @@ struct Runtime::Impl {
     Destroy destroy=nullptr;
     ShimInit si=nullptr; ShimPopulate sp=nullptr; ShimCreate sc=nullptr; ShimEval se=nullptr; ShimRelease sr=nullptr,ss=nullptr;
     unsigned maximum=1,width=0,height=0; bool initialized=false,hdr=false;
+    bool perspectiveDepth=false;
     unsigned char requestedPreset=0;
     unsigned populateMaximum=0, createMaximum=0;
     bool ada=false, adaAdapted=false, adaImageReused=false;
@@ -128,7 +129,6 @@ struct Runtime::Impl {
     bool retrySubmitted=false;
     ULONGLONG retryAt=0;
     std::wstring rejectedMultiplier;
-    unsigned long long frame=0;
     unsigned Available() const {
         return refusedCount ? refusedCount-1 : maximum;
     }
@@ -271,16 +271,23 @@ bool Runtime::Create(ID3D12GraphicsCommandList* list,unsigned width,unsigned hei
     }
     const auto r=SafeCreate(p.sc,p.create,list,s,&p.feature);
     if(NVSDK_NGX_FAILED(r)||!p.feature) {status_=Error(L"CreateFeature",r);return false;}
-    p.width=width;p.height=height;p.hdr=format==DXGI_FORMAT_R10G10B10A2_UNORM;
+    p.width=width;p.height=height;
     unsigned maximum=0;
     if(s->Get(NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax,&maximum)==NVSDK_NGX_Result_Success)
         p.createMaximum=std::min(maximum,MaxGenerated);
     if(!p.adaAdapted && p.createMaximum) p.maximum=std::min(p.maximum,p.createMaximum);
     status_=p.CapabilityStatus()+L"; feature created";return true;
 }
+bool Runtime::SetFrameInputs(bool perspectiveDepth, bool colorBuffersHDR) {
+    if (!impl_ || (impl_->perspectiveDepth == perspectiveDepth && impl_->hdr == colorBuffersHDR)) return false;
+    impl_->perspectiveDepth = perspectiveDepth;
+    impl_->hdr = colorBuffersHDR;
+    return true;
+}
 Runtime::Evaluation Runtime::Evaluate(ID3D12GraphicsCommandList* list,ID3D12Resource* color,ID3D12Resource* depth,
     ID3D12Resource* motion,const std::array<ID3D12Resource*,MaxGenerated>& outputs,
-    const std::array<ID3D12Resource*,MaxGenerated>& disabled,unsigned multiplier,bool reset) {
+    const std::array<ID3D12Resource*,MaxGenerated>& disabled,unsigned multiplier,bool reset,
+    unsigned long long backbufferFrameId) {
     if(!impl_||!list||!color||!depth||!motion||multiplier<2||multiplier>MaxMultiplier) return Evaluation::Failed;
     auto& p=*impl_;const unsigned count=multiplier-1;
     if(!p.feature || multiplier> SelectMultiplier(multiplier, true)) {
@@ -288,18 +295,23 @@ Runtime::Evaluation Runtime::Evaluate(ID3D12GraphicsCommandList* list,ID3D12Reso
         return Evaluation::Failed;
     }
     auto s=p.params;
-    s->Set(NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID,++p.frame);
+    s->Set(NVSDK_NGX_DLSSG_Parameter_BackbufferFrameID,backbufferFrameId);
     NVSDK_NGX_DLSSG_Opt_Eval_Params options{};
     options.multiFrameCount=count; options.reset=reset; options.colorBuffersHDR=p.hdr;
-    options.mvecScale[0]=options.mvecScale[1]=1.f;
+    // MfgVectors outputs pixel offsets in the NGX working image, including when downscaled.
+    options.mvecScale[0]=1.f / p.width;
+    options.mvecScale[1]=1.f / p.height;
     options.cameraUp[1]=options.cameraRight[0]=options.cameraFwd[2]=1.f;
     options.cameraNear=framegen::DlssCaptureCamera::Near; options.cameraFar=framegen::DlssCaptureCamera::Far;
-    options.cameraFOV=1.04719755f; options.cameraAspectRatio=float(p.width)/p.height;
-    options.depthInverted=options.cameraMotionIncluded=options.orthoProjection=true;
+    options.cameraAspectRatio=float(p.width)/p.height;
+    const framegen::DlssCaptureCamera camera(options.cameraAspectRatio, p.perspectiveDepth);
+    options.cameraFOV=camera.verticalFov;
+    options.depthInverted=options.cameraMotionIncluded=true;
+    options.minRelativeLinearDepthObjectSeparation = 20.0f;
+    options.orthoProjection=!p.perspectiveDepth;
     options.motionVectorsInvalidValue=(std::numeric_limits<float>::max)();
     options.mvecsSubrectSize=options.depthSubrectSize={p.width,p.height};
     options.backbufferSubrectSize=options.outputInterpSubrectSize={p.width,p.height};
-    const framegen::DlssCaptureCamera camera(options.cameraAspectRatio);
     memcpy(options.cameraViewToClip,camera.viewToClip.data(),sizeof(options.cameraViewToClip));
     memcpy(options.clipToCameraView,camera.clipToView.data(),sizeof(options.clipToCameraView));
     for(unsigned i=0;i<4;++i) options.clipToLensClip[i][i]=options.clipToPrevClip[i][i]=options.prevClipToClip[i][i]=1;

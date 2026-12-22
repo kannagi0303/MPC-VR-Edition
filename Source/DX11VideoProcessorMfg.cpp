@@ -312,6 +312,7 @@ void CDX11VideoProcessor::StopMfg(bool release, bool fastShutdown, bool preserve
     if (release) m_mfgDecodedDifference = {};
     // Presenter never blocks on RendererLock, so joining under it is safe.
     m_mfgThread.Stop();
+    m_postSrCuts.clear();
     if (m_dlssSRAfterMfg) {
         m_dlssSR.ResetHistory();
         m_dlssSRAfterMfg = false;
@@ -548,6 +549,7 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
     if(colorRouteChanged) m_mfg.ResetHistory(); // same existing cut-style reset, no bank retirement
     const bool checkFrames = MfgFrameAnalysisEligible() && !routeChanged && !colorRouteChanged;
     const auto priorOriginalPts = m_mfgAutoLastPts;
+    if (timestamp < priorOriginalPts) m_postSrCuts.clear();
     bool repeatBridge = false;
     unsigned repeats = 0;
     bool timingEligible = false;
@@ -624,6 +626,13 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         m_mfgLowMotionActive = m_mfgLowMotionStreak == EnterSavingAfter && m_mfgQuietFlowCredit > 0;
         if (difference == mfg::FrameDifference::Cut) {
             if (UsesDepthSr() || UsesDepthMfg()) m_depth.MarkSceneCut(timestamp);
+            if (nativeInput && UpscaleAt(UpscaleSlot::AfterMfg) && m_iVPSuperRes == SUPERRES_DLSS_SR &&
+                timestamp >= 0 && (m_postSrCuts.empty() || m_postSrCuts.back() < timestamp)) {
+                // Bound pending metadata if SR stays unavailable for a long time.
+                if (m_postSrCuts.size() >= edition::CompletedBufferPolicy::FrameLimit)
+                    m_postSrCuts.pop_front();
+                m_postSrCuts.push_back(timestamp);
+            }
             // The current native original has not been composed yet. Do not
             // carry an old-shot grade across a confirmed decoded scene cut.
             if (!upstreamTone && m_pFilter->m_videoEnhancement.load()) ResetSvdLutTemporalQueue();
@@ -836,20 +845,27 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
     if (effective < 2) {
         generated = m_mfg.CaptureOriginal(image, timestamp, batch, depth ? &*depth : nullptr);
     } else {
+        mfg::FrameGeometry geometry{sourcePicture, frameSource, displayPicture};
+        // Native input is SDR. Render sets the output color space before QueueMfg.
+        geometry.colorBuffersHDR = !nativeInput && m_pDXGISwapChain4 &&
+            m_currentSwapChainColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
         bool primed = true;
         if ((repeatBridge || resumeAfterSaving) && m_mfgOriginalPrime) {
             // The original-only path did not update NGX. Restore the last
             // retained source only when interpolation is needed again.
+            // Prime with the same camera as the upcoming pair. The anchor was
+            // already captured and does not own the current difference tiles.
+            auto anchorDepth = depth;
+            if (anchorDepth) anchorDepth->captureSource = false;
             mfg::Batch anchor;
             primed = m_mfg.Generate(m_pDevice, m_pDeviceContext, m_mfgOriginalPrime->texture.Get(),
-                2, priorOriginalPts, anchor);
+                2, priorOriginalPts, anchor, false, false, anchorDepth ? &*anchorDepth : nullptr, &geometry);
         }
         // Retry on a normal source interval, where a refusal cannot leave a
         // gap from an already bypassed repeat.
         const unsigned requestedMultiplier = autoMode && !repeatBridge
             ? std::min(std::max(effective, targetSlots), mfg::MaxMultiplier) : effective;
-        const mfg::FrameGeometry geometry{sourcePicture, frameSource, displayPicture,
-            motionTiles.view ? &motionTiles : nullptr};
+        geometry.differences = motionTiles.view ? &motionTiles : nullptr;
         generated = primed && m_mfg.Generate(m_pDevice, m_pDeviceContext, image,
             requestedMultiplier, timestamp, batch, false, lowMotionCandidate, depth ? &*depth : nullptr,
             &geometry);
@@ -1191,25 +1207,6 @@ HRESULT CDX11VideoProcessor::RenderMfgVideo(const mfg::FrameSurface& surface, bo
     D3D11_TEXTURE2D_DESC presentDesc{};target->GetDesc(&presentDesc);
     const CRect sourceRect(0,0,texture.desc.Width,texture.desc.Height);
     const CRect displayRect(0,0,presentDesc.Width,presentDesc.Height);
-    // Fuse the repair with the existing 1:1 output draw, including RGBA -> BGRA.
-    // Never bypass a pending post-MFG upscaler, transform or resize.
-    if (surface.repair.mask && sourceRect == displayRect &&
-        (videoOnlyInput ? targetPicture == displayRect : !nativeInput)) {
-        const auto repair = m_mfg.PrepareRepair(surface);
-        if (repair.shader) {
-            m_pDeviceContext->PSSetShaderResources(1, 4, repair.inputs);
-            const auto hr = TextureCopyRect(texture, target, sourceRect, displayRect,
-                                            repair.shader, repair.constants, 0, false);
-            ID3D11ShaderResourceView* empty[4]{};
-            m_pDeviceContext->PSSetShaderResources(1, 4, empty);
-            if (SUCCEEDED(hr)) {
-                if (mfg::SourceCadenceTrace().Enabled())
-                    mfg::SourceCadenceTrace().Record("ab_repair", GetPreciseTick(), timestamp, -1,
-                        surface.serial, surface.index, 0, 0, 0, false, 0, hr);
-                return hr;
-            }
-        }
-    }
     if (videoOnlyInput && targetPicture == displayRect && sourceRect == displayRect &&
         texture.desc.Format == presentDesc.Format) {
         m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
@@ -1285,7 +1282,8 @@ HRESULT CDX11VideoProcessor::RenderMfgVideo(const mfg::FrameSurface& surface, bo
         if (UpscaleAt(UpscaleSlot::AfterMfg) && CanDlssSRUpscale(sourceRect, processingRect, projected)) {
             if (auto* input = PrepareDlssSR(sourceRect, processingRect, true)) {
                 const float frameTimeMs = m_dRefreshPeriodMs > 0.0 ? float(m_dRefreshPeriodMs) : 16.7f;
-                if (auto* output = EvaluateDlssSR(texture, *input, sourceRect, timestamp, frameTimeMs)) {
+                if (auto* output = EvaluateDlssSR(texture, *input, sourceRect, timestamp, frameTimeMs,
+                        nullptr, false, surface.serial ? &surface.depthPhase : nullptr)) {
                     const CRect outputRect(0, 0, output->desc.Width, output->desc.Height);
                     return ResizeShaderPass(*output, target, outputRect, targetPicture, 0);
                 }
@@ -1405,6 +1403,9 @@ int CDX11VideoProcessor::GetRenderAhead() {
         // banks can retain the earlier pictures while MFG gets ahead.
         // Disable extended lookahead with MPCVR_MFG_RENDER_AHEAD=0.
         REFERENCE_TIME ahead = extendedAhead ? duration * 3 / 2 + 100000 : duration + 100000;
+        // Full optical flow needs C in time to draw A->B. Keep display PTS
+        // unchanged and honor the existing one-frame override.
+        if (extendedAhead && m_mfg.FlowOnly()) ahead = duration * 2 + 100000;
         if (extendedAhead) {
             const auto pendingRepeats = m_mfgPendingRepeats.load(std::memory_order_relaxed);
             if (pendingRepeats) {

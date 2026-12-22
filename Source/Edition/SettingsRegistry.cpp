@@ -110,6 +110,7 @@ void ReadSettings(CRegKey& key, Settings_t& sets)
 	if (ERROR_SUCCESS == key.QueryDWORDValue(L"MfgProcessingMode", dw)) {
 		sets.iMfgProcessingMode = dw <= 1 ? dw : 0;
 	}
+	sets.SetFlowOnly(key.QueryDWORDValue(L"OpticalFlowOnly", dw) == ERROR_SUCCESS && dw == 1);
 	sets.SetMfgPreset(key.QueryDWORDValue(L"MfgPreset", dw) == ERROR_SUCCESS ? dw : 0);
 	sets.bWaitForExtendedStartup = key.QueryDWORDValue(L"WaitForExtendedStartup", dw) == ERROR_SUCCESS && dw == 1;
 	if (ERROR_SUCCESS == key.QueryDWORDValue(L"ShowFeatureBadges", dw)) {
@@ -258,6 +259,7 @@ void WriteSettings(CRegKey& key, const Settings_t& sets)
 	key.SetDWORDValue(L"MfgMultiplier", sets.iMfgMultiplier);
 	key.SetDWORDValue(L"MfgProcessingMode", sets.iMfgProcessingMode);
 	key.SetDWORDValue(L"MfgPreset", sets.MfgPreset());
+	key.SetDWORDValue(L"OpticalFlowOnly", sets.FlowOnly() ? 1u : 0u);
 	key.SetDWORDValue(L"WaitForExtendedStartup", sets.bWaitForExtendedStartup);
 	key.SetDWORDValue(L"MfgLowMotion", 0);
 	key.SetDWORDValue(ResearchDepthModeKey, DepthModeFromSettings(sets));

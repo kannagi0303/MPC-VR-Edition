@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// One thread per NVOFA cell. Only the downstream MFG input is changed.
+// One thread per NVOFA cell. The input bindings select the direction.
 Texture2D<int2> Raw : register(t0);
 StructuredBuffer<uint2> Tiles : register(t1);
 Texture2D<int4> Active : register(t2);
@@ -67,7 +67,7 @@ void main(uint3 id : SV_DispatchThreadID) {
                          max(SpeedSquared(cell + int2(0,-1)), SpeedSquared(cell + int2(0,1))));
     [branch] if (adjacent > 32.0 * 32.0) { Result[id.xy] = raw; return; }
 
-    // Compare in the actual MFG luma domain, with subpixel B -> A sampling.
+    // Compare source luma with subpixel samples from its reference.
     uint w,h;
     Current.GetDimensions(w,h);
     float2 invSize = 1.0 / float2(w,h);

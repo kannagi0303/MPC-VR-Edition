@@ -1,4 +1,4 @@
-# MPC Video Renderer Edition 0.3.2
+# MPC Video Renderer Edition 0.3.3
 
 Use **Windows x64** and a player that supports MPC Video Renderer. DLSS features require a compatible NVIDIA RTX GPU and driver.
 

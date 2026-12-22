@@ -372,8 +372,8 @@ std::optional<size_t> CDX11VideoProcessor::AppendEditionStatistics(std::wstring&
             }
         }
         pair(depthEnabled ? L"Depth" : L"", depthValue, srSelected ? L"DLSS SR" : vsrActive ? L"RTX VSR" : L"", srValue);
-        pair(m_mfgMultiplier ? L"DLSS MFG" : L"", mfgValue, L"", L"");
-        if (m_mfgPresentFailed || (m_mfgMultiplier && m_mfg.Failed())) str += L"\nMFG fallback / failure";
+        pair(m_mfgMultiplier ? (m_mfg.FlowOnly() ? L"Optical Flow" : L"DLSS MFG") : L"", mfgValue, L"", L"");
+        if (m_mfgPresentFailed || (m_mfgMultiplier && m_mfg.Failed())) str += m_mfg.FlowOnly() ? L"\nOptical flow unavailable" : L"\nMFG fallback / failure";
     }
     if (srSelected && !srActive && m_dlssSRInputStatus &&
         std::wstring_view(m_dlssSRInputStatus) != L"source exceeds DLSS size threshold")

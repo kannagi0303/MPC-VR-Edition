@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
 #include "Session.h"
+#include "FlowInterpolation.h"
 #include "Runtime.h"
+#include "DlssCaptureCamera.h"
 #include "MotionShaders.h"
 #include "MotionCorrection.h"
 #include "Edition/FixedShaderBytecode.h"
@@ -83,6 +85,7 @@ void Transitions(ID3D12GraphicsCommandList* l,std::initializer_list<D3D12_RESOUR
 struct Shared {
     ComPtr<ID3D12Resource> d12;ComPtr<ID3D11Texture2D> d11;
     ComPtr<ID3D11ShaderResourceView> srv;ComPtr<ID3D11RenderTargetView> rtv;
+    FlowTexture interpolated; // Full flow writes directly on the D3D11 immediate context.
     void Create(ID3D12Device* d,ID3D11Device1* v,UINT w,UINT h,DXGI_FORMAT format,bool output) {
         // Match Plus's proven D3D11-origin NT-handle sharing path.
         D3D11_TEXTURE2D_DESC td{};td.Width=w;td.Height=h;td.MipLevels=td.ArraySize=1;td.SampleDesc.Count=1;td.Format=format;
@@ -132,8 +135,8 @@ struct Session::Impl {
     struct Bank {
         std::shared_ptr<OriginalSnapshot> original;
         // A bank retains both endpoints until its last generated phase is consumed.
-        std::shared_ptr<OriginalSnapshot> repairPrevious;
-        RepairMask repairMask;
+        std::shared_ptr<OriginalSnapshot> flowPrevious;
+        FlowField flowField;
         Shared real,depth,motion;
         PictureTexture activePicture;
         std::array<Shared,MaxGenerated> generated;
@@ -146,6 +149,8 @@ struct Session::Impl {
         unsigned generatedCount=0;
         RECT motionPicture{};
         int64_t motionPrevious = -1, motionCurrent = -1;
+        uint64_t depthGeneration = 0;
+        bool phaseEligible = false;
         bool checked=false,valid=false,multiplierRetry=false;
     };
     std::array<Bank,4> banks;
@@ -153,6 +158,15 @@ struct Session::Impl {
     // changing Bank::serial while NGX is still writing invalidates an older
     // generated group before its producer fence has completed.
     std::shared_ptr<OriginalSnapshot> fallbackOriginal;
+    // Count rendered originals, including capture-only intervals. A retained
+    // snapshot can be replayed to prime NGX without rendering a new original.
+    unsigned long long backbufferFrameId = 0;
+    int64_t fallbackPts = -1;
+    void BeginOriginal(ID3D11Texture2D* image, int64_t pts) {
+        const bool replay = fallbackOriginal && fallbackPts == pts && image == fallbackOriginal->texture.Get();
+        if (!replay) ++backbufferFrameId;
+        fallbackPts = -1;
+    }
     struct BankReservation {
         unsigned index = 0;
         uint64_t sessionSerial = 0;
@@ -184,9 +198,18 @@ struct Session::Impl {
     }
     uint64_t serial=0,value=0,pendingValue=0,inputValue=0,presentValue=0;
     int64_t previous=-1;
+    std::optional<uint64_t> previousDepthGeneration;
     FlowMotionCheck motionCheck;
     MotionCorrection motionCorrection;
-    FrameRepair repair;
+    MotionCorrection reverseCorrection; // GPU resources allocated only for full-frame flow.
+    FlowInterpolation interpolator;
+    // One detached grid is enough: when B->C arrives, draw A->B with
+    // P->A and B->C, then retain A->B in its place for the next interval.
+    FlowField flowHistory;
+    uint64_t flowHistorySerial = 0;
+    ULONGLONG flowLookaheadUntil = 0;
+    bool flowOnly = false;
+    bool FlowOnly() const { return flowOnly; }
     std::shared_ptr<OriginalSnapshot> lastOriginal;
     bool motionCorrectionSubmitted = false;
     bool pending=false,asyncProducer=AsyncProducerEnabled();HANDLE event=nullptr;
@@ -199,7 +222,7 @@ struct Session::Impl {
     inline static std::mutex retiredMutex;
     ~Impl() {if(event) CloseHandle(event);}
     bool Safe() const {
-        if(FAILED(device12->GetDeviceRemovedReason())) return true;
+        if(!device12 || FAILED(device12->GetDeviceRemovedReason())) return true;
         const bool generatedDone=!pending ||
             (pendingValue && fence->GetCompletedValue()>=pendingValue);
         const bool sampledDone=!presentValue ||
@@ -255,7 +278,7 @@ struct Session::Impl {
            !bank.timeline.ProducerReady(fence->GetCompletedValue())) return false;
         if(bank.checked) return bank.valid;
         bank.checked=true;
-        if(!bank.valid || !bank.generatedCount) return bank.valid;
+        if(FlowOnly() || !bank.valid || !bank.generatedCount) return bank.valid;
         void* data=nullptr;
         const D3D12_RANGE read{0,bank.generatedCount*4u};
         if(FAILED(bank.readback->Map(0,&read,&data)) || !data) {
@@ -282,10 +305,11 @@ struct Session::Impl {
             break;
         }
     }
-    void CreateResources(ID3D11Device1* d,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset) {
+    void CreateResources(ID3D11Device1* d,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset,bool useFlow) {
+        flowOnly = useFlow;
         device11=d;sourceW=desc.Width;sourceH=desc.Height;
         w=sourceW;h=sourceH;
-        const UINT limit=MaxGenerationHeight();
+        const UINT limit=FlowOnly() ? sourceH : MaxGenerationHeight();
         if(sourceH>limit) {
             h=limit;
             const double scaledWidth=double(sourceW)*double(h)/double(sourceH);
@@ -318,7 +342,7 @@ struct Session::Impl {
         open11(presentFence.Get(),presentFence11);
         event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event) throw std::runtime_error("MFG fence event failed");
         const auto ngxFormat=format==DXGI_FORMAT_R10G10B10A2_UNORM?format:DXGI_FORMAT_R8G8B8A8_UNORM;
-        if(!runtime.Open(device12.Get())||!runtime.Create(list.Get(),w,h,ngxFormat,preset)) throw std::runtime_error("NGX open/create failed");
+        if(!FlowOnly() && (!runtime.Open(device12.Get()) || !runtime.Create(list.Get(),w,h,ngxFormat,preset))) throw std::runtime_error("NGX open/create failed");
         if(!Submit()) throw std::runtime_error("MFG GPU create timed out");
         // Create one full-resolution snapshot for each outstanding real frame;
         // only NGX-related textures are reduced.  The same snapshot is sampled
@@ -338,7 +362,7 @@ struct Session::Impl {
             auto& bank=banks[bankIndex];
             bank.original=NewOriginal();
             bank.real.Create(device12.Get(),d,w,h,ngxFormat,false);
-            bank.depth.Create(device12.Get(),d,w,h,DXGI_FORMAT_R32_FLOAT,false);
+            if (!FlowOnly()) bank.depth.Create(device12.Get(),d,w,h,DXGI_FORMAT_R32_FLOAT,false);
             // NVOFA's flow is copied into a bank-owned texture before NGX
             // reads it. Neither the GPU work nor readback is shared between
             // overlapping frame groups.
@@ -347,15 +371,15 @@ struct Session::Impl {
             Check(device12->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,
                                                bank.allocator.Get(),nullptr,IID_PPV_ARGS(&bank.list)));
             Check(bank.list->Close());
-            bank.readback=Buffer(device12.Get(),MaxGenerated*4,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
+            if (!FlowOnly()) bank.readback=Buffer(device12.Get(),MaxGenerated*4,D3D12_HEAP_TYPE_READBACK,D3D12_RESOURCE_STATE_COPY_DEST);
             for(unsigned i=0;i<multiplier-1;++i) {
-                bank.generated[i].Create(device12.Get(),d,w,h,ngxFormat,true);
-                bank.disabled[i]=Buffer(device12.Get(),4,D3D12_HEAP_TYPE_DEFAULT,
-                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                CreateOutput(bank,i,ngxFormat);
             }
         }
-        zero=Buffer(device12.Get(),4,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
-        void* data=nullptr;D3D12_RANGE empty{0,0};Check(zero->Map(0,&empty,&data));memset(data,0,4);zero->Unmap(0,nullptr);
+        if (!FlowOnly()) {
+            zero=Buffer(device12.Get(),4,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
+            void* data=nullptr;D3D12_RANGE empty{0,0};Check(zero->Map(0,&empty,&data));memset(data,0,4);zero->Unmap(0,nullptr);
+        }
         const D3D_FEATURE_LEVEL fl[]={D3D_FEATURE_LEVEL_11_0};D3D_FEATURE_LEVEL chosen{};
         Check(d->CreateDeviceContextState(0,fl,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),&chosen,&state));
         ComPtr<ID3DBlob> code,error;
@@ -386,26 +410,83 @@ struct Session::Impl {
         context = c;
         Check(context.As(&context4));
         CDlssOpticalFlow::Options options;
-        options.bidirectional = false;
+        options.bidirectional = FlowOnly();
         options.cost = false;
-        if (!flow.Init(device11.Get(), c, w, h, options))
-            throw std::runtime_error("NVIDIA Optical Flow initialization failed");
+        const bool initialized = flow.Init(device11.Get(), c, w, h, options);
+        if (FlowOnly() && (!initialized || !flow.Bidirectional() || flow.GridSize()!=4))
+            throw std::runtime_error("Full interpolation requires bidirectional 4x4 NVIDIA Optical Flow");
+        if (!initialized) throw std::runtime_error("NVIDIA Optical Flow initialization failed");
     }
-    void Init(ID3D11Device1* d,ID3D11DeviceContext1* c,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset) {
-        CreateResources(d, desc, nativeSharedOriginals,preset);
+    void Init(ID3D11Device1* d,ID3D11DeviceContext1* c,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset, bool useFlow) {
+        CreateResources(d, desc, nativeSharedOriginals,preset,useFlow);
         BindContext(c);
     }
     bool Matches(ID3D11Device1* device, const D3D11_TEXTURE2D_DESC& desc) const {
         return device11.Get() == device && sourceW == desc.Width && sourceH == desc.Height && format == desc.Format;
+    }
+    // RendererLock serializes Capture, this draw and presentation on D3D11.
+    // Releasing A marks all phases drawn. Never overwrite a presented phase.
+    void DrawFlowGroup(Bank& bank, const FlowField* future) {
+        if (!bank.flowPrevious) return;
+        // Adjacent vectors describe displacements, not velocities. Only use
+        // both auxiliary fields for comparable spans (5%, capped at 1 ms).
+        const auto span = bank.flowField.duration;
+        const auto tolerance = std::min<int64_t>(span / 20, 10'000);
+        const auto matches = [span, tolerance](int64_t other) {
+            return span > 0 && other > 0 && std::abs(other - span) <= tolerance;
+        };
+        const bool extra = future && flowHistorySerial && flowHistorySerial + 1 == bank.serial &&
+            flowHistory.mapping == bank.flowField.mapping && matches(flowHistory.duration) && matches(future->duration);
+        for (unsigned i = 0; i < bank.generatedCount; ++i) {
+            const FlowInput input{&bank.flowField, bank.flowPrevious->view.Get(),
+                bank.original->view.Get(), bank.activePicture.view.Get(),
+                float(i+1)/float(bank.generatedCount+1)};
+            interpolator.Interpolate(context.Get(),input,bank.generated[i].interpolated,
+                                     extra ? flowHistory.vectors.read.Get() : nullptr,
+                                     extra ? future->vectors.read.Get() : nullptr);
+        }
+        bank.flowPrevious.reset();
+    }
+
+    void QueueFlowGroup(Bank& current) {
+        current.flowPrevious = lastOriginal;
+        flowLookaheadUntil = 0;
+        for (auto& prior : banks) {
+            if (!prior.valid || prior.serial != serial || prior.original != lastOriginal ||
+                prior.motionCurrent != previous || prior.flowField.mapping != current.flowField.mapping)
+                continue;
+            DrawFlowGroup(prior,&current.flowField);
+            std::swap(flowHistory,prior.flowField);
+            flowHistorySerial = prior.serial;
+            // Bound speculative preparation even with a stopped stream clock.
+            flowLookaheadUntil = GetTickCount64() + std::clamp<int64_t>(
+                (prior.motionCurrent - prior.motionPrevious) / 10000 + 5, 1, 60);
+            return;
+        }
+        flowHistorySerial = 0;
+    }
+
+    void CreateOutput(Bank& bank, unsigned index, DXGI_FORMAT outputFormat) {
+        auto& output = bank.generated[index];
+        if (FlowOnly()) {
+            if (!output.interpolated.Ensure(device11.Get(),w,h,outputFormat))
+                throw std::runtime_error("Optical flow output allocation failed");
+            output.srv = output.interpolated.read;
+            ComPtr<ID3D11Resource> resource;
+            output.srv->GetResource(&resource);
+            Check(resource.As(&output.d11));
+            return;
+        }
+        output.Create(device12.Get(),device11.Get(),w,h,outputFormat,true);
+        bank.disabled[index]=Buffer(device12.Get(),4,D3D12_HEAP_TYPE_DEFAULT,
+            D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
     }
     void Reconfigure(unsigned multiple) {
         const unsigned count=multiple-1;
         const auto ngxFormat=format==DXGI_FORMAT_R10G10B10A2_UNORM?format:DXGI_FORMAT_R8G8B8A8_UNORM;
         for(unsigned i=allocated;i<count;++i) {
             for(unsigned bankIndex=0;bankIndex<activeBanks;++bankIndex) {
-                banks[bankIndex].generated[i].Create(device12.Get(),device11.Get(),w,h,ngxFormat,true);
-                banks[bankIndex].disabled[i]=Buffer(device12.Get(),4,D3D12_HEAP_TYPE_DEFAULT,
-                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+                CreateOutput(banks[bankIndex],i,ngxFormat);
             }
         }
         // MultiFrameCount can be supplied at Evaluate time. Keep OFA history
@@ -418,6 +499,8 @@ struct Session::Impl {
         // The next serial must advance, but an earlier bank's serial, producer
         // resources and completion state remain intact until its GPU work and
         // D3D11 consumer have completed. Capture into an independent snapshot.
+        BeginOriginal(image, timestamp);
+        fallbackPts = timestamp;
         if (!fallbackOriginal || fallbackOriginal.use_count() != 1)
             fallbackOriginal = NewOriginal();
         context->CopyResource(fallbackOriginal->texture.Get(), image);
@@ -427,6 +510,7 @@ struct Session::Impl {
         // Skipping an interpolation interval still invalidates optical-flow
         // history. Do not mistake independent capture for timeline continuity.
         previous=-1;
+        previousDepthGeneration.reset();
         lastOriginal.reset();
         depthActive = false;
         flow.Reset();
@@ -436,6 +520,44 @@ struct Session::Impl {
         const auto x = [this](LONG value) { return LONG(std::lround(double(value) * w / sourceW)); };
         const auto y = [this](LONG value) { return LONG(std::lround(double(value) * h / sourceH)); };
         return {x(picture.left), y(picture.top), x(picture.right), y(picture.bottom)};
+    }
+    bool EvaluateMfg(Bank& bank, bool hasFlow, bool reset) {
+        ID3D12GraphicsCommandList* work=bank.list.Get();
+        std::array<ID3D12Resource*,MaxGenerated> out{},flag{};
+        // Preserve the individual barrier order; only batch adjacent calls.
+        Transitions(work,{
+            TransitionBarrier(bank.real.d12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            TransitionBarrier(bank.depth.d12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            TransitionBarrier(bank.motion.d12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)});
+        for(unsigned i=0;i<multiplier-1;++i) {
+            out[i]=bank.generated[i].d12.Get();flag[i]=bank.disabled[i].Get();
+            Transitions(work,{
+                TransitionBarrier(out[i],D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+                TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST)});
+            work->CopyBufferRegion(flag[i],0,zero.Get(),0,4);
+            Transitions(work,{TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS)});
+        }
+        const auto evaluation=runtime.Evaluate(work,bank.real.d12.Get(),bank.depth.d12.Get(),
+                                                bank.motion.d12.Get(),out,flag,multiplier,reset||!hasFlow,backbufferFrameId);
+        for(unsigned i=0;i<multiplier-1;++i) {
+            Transitions(work,{
+                TransitionBarrier(out[i],D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON),
+                TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE)});
+            work->CopyBufferRegion(bank.readback.Get(),i*4,flag[i],0,4);
+            Transitions(work,{TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS)});
+        }
+        Transitions(work,{
+            TransitionBarrier(bank.real.d12.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON),
+            TransitionBarrier(bank.depth.d12.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON),
+            TransitionBarrier(bank.motion.d12.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON)});
+        if(evaluation==Runtime::Evaluation::Failed) throw std::runtime_error("NGX evaluation failed");
+        // A refused multiplier may have recorded earlier phases. Submit the
+        // bank normally to retire that work, but queue only its source frame.
+        const bool accepted=evaluation==Runtime::Evaluation::Accepted;
+        bank.generatedCount=accepted ? multiplier-1 : 0;
+        bank.valid=accepted&&hasFlow&&!reset;
+        bank.multiplierRetry=bank.valid&&multiplier>1u+runtime.Maximum();
+        return accepted;
     }
     bool Generate(ID3D11Texture2D* image,int64_t timestamp,Batch& batch,bool inspectMotion,const DepthInput* depth,
         const FrameGeometry* geometry) {
@@ -474,9 +596,10 @@ struct Session::Impl {
         // Keep the original at its full resolution while NGX operates on its
         // downscaled copy. This snapshot is retained by the frame queue.
         // Recycle the retired pair's A if the next bank still holds this B.
-        if (bank.original.use_count() > 1 && bank.repairPrevious.use_count() == 1)
-            bank.original = std::move(bank.repairPrevious);
-        bank.repairPrevious.reset();
+        if (bank.original.use_count() > 1 && bank.flowPrevious.use_count() == 1)
+            bank.original = std::move(bank.flowPrevious);
+        bank.flowPrevious.reset();
+        BeginOriginal(image, timestamp);
         Capture(bank,image);
         if (depth && depth->captureSource) depth->source.Update(device11.Get(), context.Get(), bank.original->view.Get(),
             depth->picture, depth->modelSize, timestamp);
@@ -517,19 +640,24 @@ struct Session::Impl {
             motionCheck.Submit(device11.Get(), context.Get(), flow.ForwardFlow(),
                 flow.OutputWidth(), flow.OutputHeight(), timestamp, active, flow.GridSize());
         }
-        const FLOAT flat[4]={.5f,0,0,0},none[4]={0,0,0,0};
+        const FLOAT none[4]={0,0,0,0};
         if(hasFlow) {
             srvs[1] = flow.ForwardFlow();
             if (geometry && geometry->differences && !resetPicture && EqualRect(&picture, &visible)) {
                 srvs[1] = motionCorrection.Filter(device11.Get(), context.Get(), flow, active, *geometry, picture, previous, timestamp);
                 motionCorrectionSubmitted = srvs[1] != flow.ForwardFlow();
-                // The borrowed tiles and raw OFA field are valid only during Generate.
-                if (motionCorrectionSubmitted && lastOriginal && flow.GridSize() == 4 &&
-                    w == sourceW && h == sourceH &&
-                    (format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
-                    repair.Build(device11.Get(), context.Get(), bank.repairMask, *geometry,
-                                 flow.ForwardFlow(), active, w, h))
-                    bank.repairPrevious = lastOriginal;
+            }
+            if (FlowOnly() && !resetPicture && lastOriginal) {
+                auto* ab = flow.BackwardFlow();
+                if (motionCorrectionSubmitted && geometry) {
+                    ab = reverseCorrection.Filter(device11.Get(), context.Get(), flow, active, *geometry,
+                        picture, previous, timestamp, MotionCorrection::Direction::PreviousToCurrent);
+                }
+                if (!interpolator.Capture(device11.Get(),context.Get(),bank.flowField,visible,
+                                          srvs[1],ab,active,w,h))
+                    throw std::runtime_error("Optical flow interpolation unavailable");
+                bank.flowField.duration = timestamp - previous;
+                QueueFlowGroup(bank);
             }
             context->PSSetShaderResources(0,2,srvs);
             context->PSSetShaderResources(6,1,&active);
@@ -539,12 +667,26 @@ struct Session::Impl {
             context->PSSetShaderResources(6,1,&empty);
         } else context->ClearRenderTargetView(bank.motion.rtv.Get(),none);
         context->OMSetRenderTargets(0,nullptr,nullptr);srvs[1]=nullptr;context->PSSetShaderResources(0,2,srvs);
-        if (depth && depth->applyDepth && hasFlow && !reset) {
-            const RECT picture = WorkPicture(depth->picture);
-            depthActive = depth->source.DrawEstimate(context.Get(), bank.depth.d11.Get(), bank.depth.rtv.Get(), picture,
-                depth->modelSize, timestamp, float(timestamp - previous) / 10000.f, true, active);
+        bool inputsChanged = false;
+        if (!FlowOnly()) {
+            using Camera = framegen::DlssCaptureCamera;
+            const bool useDepth = depth && depth->applyDepth;
+            const RECT depthRect = useDepth ? WorkPicture(depth->picture) : RECT{};
+            // Keep a fixed projection even when the current PTS has no usable map.
+            // Rotated tensors and subrects need different intrinsics.
+            const bool perspective = useDepth && w >= h && depth->modelSize.cx >= depth->modelSize.cy &&
+                EqualRect(&depthRect, &workBounds) && depth->source.HasInverseDepth();
+            inputsChanged = runtime.SetFrameInputs(perspective, geometry && geometry->colorBuffersHDR);
+            if (useDepth && hasFlow && !reset) {
+                depthActive = depth->source.DrawEstimate(context.Get(), bank.depth.d11.Get(), bank.depth.rtv.Get(),
+                    depthRect, depth->modelSize, timestamp, float(timestamp - previous) / 10000.f, true, active,
+                    perspective ? Camera::ReverseZ : std::array<float, 2>{});
+            }
+            if (!depthActive) {
+                const FLOAT flat[4] = {perspective ? Camera::FlatDepth : Camera::Depth, 0, 0, 0};
+                context->ClearRenderTargetView(bank.depth.rtv.Get(), flat);
+            }
         }
-        if (!depthActive) context->ClearRenderTargetView(bank.depth.rtv.Get(), flat);
         if (geometry && hasFlow && letterboxTrace.Enabled()) {
             // The depth pass uses its own b0 binding and leaves it bound.
             context->PSSetConstantBuffers(0, 1, &cb);
@@ -558,43 +700,18 @@ struct Session::Impl {
         Check(context4->Signal(inputFence11.Get(),inputReady));context->Flush();
         Check(queue->Wait(inputFence.Get(),inputReady));
         Check(bank.allocator->Reset());Check(bank.list->Reset(bank.allocator.Get(),nullptr));
-        ID3D12GraphicsCommandList* work=bank.list.Get();
-        std::array<ID3D12Resource*,MaxGenerated> out{},flag{};
-        // Preserve the individual barrier order; only batch adjacent calls.
-        Transitions(work,{
-            TransitionBarrier(bank.real.d12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-            TransitionBarrier(bank.depth.d12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
-            TransitionBarrier(bank.motion.d12.Get(),D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE)});
-        for(unsigned i=0;i<multiplier-1;++i) {
-            out[i]=bank.generated[i].d12.Get();flag[i]=bank.disabled[i].Get();
-            Transitions(work,{
-                TransitionBarrier(out[i],D3D12_RESOURCE_STATE_COMMON,D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-                TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_DEST)});
-            work->CopyBufferRegion(flag[i],0,zero.Get(),0,4);
-            Transitions(work,{TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_UNORDERED_ACCESS)});
+        bool accepted = true;
+        if (FlowOnly()) {
+            // The producer fence covers the packed field. D3D11-only outputs
+            // are ordered with their draws by the immediate context.
+            bank.valid = hasFlow && !resetPicture && lastOriginal != nullptr;
+            bank.generatedCount = bank.valid ? multiplier-1 : 0;
+            bank.multiplierRetry = false;
+        } else {
+            accepted = EvaluateMfg(bank,hasFlow,reset || inputsChanged);
         }
-        const auto evaluation=runtime.Evaluate(work,bank.real.d12.Get(),bank.depth.d12.Get(),
-                                                bank.motion.d12.Get(),out,flag,multiplier,reset||!hasFlow);
-        for(unsigned i=0;i<multiplier-1;++i) {
-            Transitions(work,{
-                TransitionBarrier(out[i],D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COMMON),
-                TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_UNORDERED_ACCESS,D3D12_RESOURCE_STATE_COPY_SOURCE)});
-            work->CopyBufferRegion(bank.readback.Get(),i*4,flag[i],0,4);
-            Transitions(work,{TransitionBarrier(flag[i],D3D12_RESOURCE_STATE_COPY_SOURCE,D3D12_RESOURCE_STATE_UNORDERED_ACCESS)});
-        }
-        Transitions(work,{
-            TransitionBarrier(bank.real.d12.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON),
-            TransitionBarrier(bank.depth.d12.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON),
-            TransitionBarrier(bank.motion.d12.Get(),D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COMMON)});
-        if(evaluation==Runtime::Evaluation::Failed) throw std::runtime_error("NGX evaluation failed");
-        // A refused multiplier may have recorded earlier phases. Submit the
-        // bank normally to retire that work, but queue only its source frame.
-        const bool accepted=evaluation==Runtime::Evaluation::Accepted;
-        bank.generatedCount=accepted ? multiplier-1 : 0;
-        bank.valid=accepted&&hasFlow&&!reset;
-        bank.multiplierRetry=bank.valid&&multiplier>1u+runtime.Maximum();
         if(!SubmitBank(bank)) throw std::runtime_error("MFG GPU evaluate timed out");
-        if(bank.valid && depth && depth->applyDepth) depth->source.RecordMfgSubmission(depthActive);
+        if(!FlowOnly() && bank.valid && depth && depth->applyDepth) depth->source.RecordMfgSubmission(depthActive);
         // The producer no longer waits for D3D12 completion when asynchronous.
         // Only generated surfaces are gated by the completion fence. Originals
         // remain separate snapshots and may be presented independently.
@@ -602,8 +719,14 @@ struct Session::Impl {
         bank.motionPicture = hasFlow && !reset && geometry ? picture : RECT{};
         bank.motionPrevious = previous;
         bank.motionCurrent = timestamp;
+        const bool aligned = depth && geometry && w == sourceW && h == sourceH &&
+            EqualRect(&picture, &workBounds) && depth->modelSize.cx == LONG(w) && depth->modelSize.cy == LONG(h);
+        bank.depthGeneration = depth ? depth->source.ColorGeneration() : 0;
+        bank.phaseEligible = aligned && hasFlow && !resetPicture && previousDepthGeneration == bank.depthGeneration;
+        previousDepthGeneration.reset();
+        if (accepted && aligned) previousDepthGeneration = bank.depthGeneration;
         batch={serial,bank.valid ? multiplier-1 : 0,previous,timestamp,bank.original};
-        lastOriginal = accepted ? bank.original : nullptr;
+        lastOriginal = FlowOnly() && accepted ? bank.original : nullptr;
         previous=accepted ? timestamp : -1;
         if(!accepted) depthActive=false;
         return true;
@@ -683,12 +806,12 @@ bool Session::PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context, I
         auto job = std::make_unique<WarmupJob>();
         job->device = device;
         job->desc = desc;
-        job->worker = std::jthread([pending = job.get(), preset = preset_] {
+        job->worker = std::jthread([pending = job.get(), preset = preset_, useFlow = flowOnly_] {
             const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             std::unique_ptr<Impl> next;
             try {
                 next = std::make_unique<Impl>();
-                next->CreateResources(pending->device.Get(), pending->desc, false, preset);
+                next->CreateResources(pending->device.Get(), pending->desc, false, preset, useFlow);
                 if (!pending->abandon.load(std::memory_order_acquire)) {
                     pending->result = std::move(next);
                 } else if (next && !next->Safe()) {
@@ -765,7 +888,7 @@ bool Session::Warmup(ID3D11Device1* device, ID3D11DeviceContext1* context,
         }
         next=std::make_unique<Impl>();
         next->cancellation = cancellation_;
-        next->Init(device,context,desc,nativeSharedOriginals,preset_);
+        next->Init(device,context,desc,nativeSharedOriginals,preset_,flowOnly_);
         impl_=std::move(next);
         status_=L"MFG: resources prewarmed before playback";
         return true;
@@ -785,7 +908,9 @@ void Session::ResetHistory() {
     if(failed_){Reset();return;}
     if (impl_) {
         impl_->previous = -1;
+        impl_->previousDepthGeneration.reset();
         impl_->lastOriginal.reset();
+        impl_->flowLookaheadUntil = 0;
         impl_->flow.Reset();
         impl_->motionCheck.Reset();
         ResetDepthHistory();
@@ -846,17 +971,17 @@ bool Session::Generate(ID3D11Device1* device,ID3D11DeviceContext1* context,ID3D1
             }
             impl_=std::make_unique<Impl>();
             impl_->cancellation = cancellation_;
-            impl_->Init(device,context,desc,nativeSharedOriginals,preset_);
+            impl_->Init(device,context,desc,nativeSharedOriginals,preset_,flowOnly_);
         }
         const bool continuous = impl_->previous >= 0 && timestamp > impl_->previous &&
             timestamp - impl_->previous <= 2'500'000;
-        multiplier = impl_->runtime.SelectMultiplier(multiplier, continuous);
+        if (!FlowOnly()) multiplier = impl_->runtime.SelectMultiplier(multiplier, continuous);
         if(impl_->multiplier!=multiplier)impl_->Reconfigure(multiplier);
         const bool ok=impl_->Generate(image,timestamp,batch,inspectMotion,depth,geometry);
-        status_=L"MFG x"+std::to_wstring(multiplier)+L"; internal "+
+        status_=(FlowOnly() ? L"Optical flow x" : L"MFG x")+std::to_wstring(multiplier)+L"; internal "+
             std::to_wstring(impl_->w)+L"x"+std::to_wstring(impl_->h)+
             L" from "+std::to_wstring(impl_->sourceW)+L"x"+std::to_wstring(impl_->sourceH)+
-            L"; generated "+std::to_wstring(batch.generated)+L"; "+impl_->runtime.Status();
+            L"; generated "+std::to_wstring(batch.generated)+L"; "+(FlowOnly() ? L"bidirectional NVOFA" : impl_->runtime.Status());
         if (geometry)
             status_ += impl_->motionCorrectionSubmitted ? L"; motion filter auto" : L"; motion filter bypass";
         return ok;
@@ -910,7 +1035,7 @@ bool Session::Ready(uint64_t serial,unsigned index) const {
 FrameSurface Session::Frame(uint64_t serial,unsigned index,int64_t current) const {
     if(!impl_)return {};
     for(unsigned i=0;i<impl_->activeBanks;++i) {
-        const auto& bank=impl_->banks[i];
+        auto& bank=impl_->banks[i];
         if(bank.serial!=serial || (current >= 0 && bank.motionCurrent != current))continue;
         // Original frames are obtained from Batch::original instead; never
         // resolve them through a recyclable bank. This branch is defensive.
@@ -920,22 +1045,26 @@ FrameSurface Session::Frame(uint64_t serial,unsigned index,int64_t current) cons
         if(index<impl_->allocated && index<bank.generatedCount) {
             if(!bank.timeline.ProducerReady(impl_->fence->GetCompletedValue()))
                 return {nullptr,nullptr,true};
-            if(!impl_->CheckBank(const_cast<Impl::Bank&>(bank))) return {};
+            if(!impl_->CheckBank(bank)) return {};
+            if (impl_->FlowOnly() && bank.flowPrevious) {
+                // Tail or deadline before C: consume the pair without stalling.
+                ComPtr<ID3DDeviceContextState> saved;
+                impl_->context->SwapDeviceContextState(impl_->state.Get(),&saved);
+                impl_->DrawFlowGroup(bank,nullptr);
+                impl_->context->SwapDeviceContextState(saved.Get(),nullptr);
+            }
             FrameSurface surface{bank.generated[index].d11.Get(),bank.generated[index].srv.Get()};
             surface.serial = serial;
-            surface.index = index;
-            if (bank.repairPrevious) {
-                surface.repair = {&bank.repairMask, bank.repairPrevious->view.Get(),
-                    bank.original->view.Get(), float(index + 1) / float(bank.generatedCount + 1)};
+            // Use the generated index even when the scheduler skips intermediate phases.
+            if (bank.phaseEligible) {
+                surface.depthPhase = {bank.motion.srv.Get(), bank.activePicture.view.Get(),
+                    bank.motionPrevious, bank.motionCurrent, bank.depthGeneration,
+                    float(index + 1) / float(bank.generatedCount + 1)};
             }
             return surface;
         }
     }
     return {};
-}
-RepairOutput Session::PrepareRepair(const FrameSurface& frame) {
-    if (!impl_ || !frame.repair.mask) return {};
-    return impl_->repair.Prepare(impl_->context.Get(), frame.repair, frame.view);
 }
 MotionOverlay Session::OverlayMotion(uint64_t serial, int64_t pts) const {
     if (!impl_ || !serial) return {};
@@ -992,7 +1121,9 @@ bool Session::GenerationPending(uint64_t serial) const {
     for (unsigned i = 0; i < impl_->activeBanks; ++i) {
         const auto& bank = impl_->banks[i];
         if (bank.serial == serial)
-            return bank.valid && !bank.timeline.ProducerReady(completed);
+            return bank.valid && (!bank.timeline.ProducerReady(completed) ||
+                (impl_->FlowOnly() && serial == impl_->serial && bank.flowPrevious &&
+                 GetTickCount64() < impl_->flowLookaheadUntil));
     }
     return false;
 }
@@ -1000,6 +1131,6 @@ bool Session::GenerationPending(uint64_t serial) const {
 uint64_t Session::BusyFallbacks() const {return impl_ ? impl_->busyFallbacks : 0;}
 unsigned Session::BankCount() const {return impl_?impl_->activeBanks:2u;}
 unsigned Session::MaxAvailableMultiplier() const {
-    return impl_ ? std::min(MaxMultiplier, 1u + impl_->runtime.Maximum()) : MaxMultiplier;
+    return impl_ && !FlowOnly() ? std::min(MaxMultiplier, 1u + impl_->runtime.Maximum()) : MaxMultiplier;
 }
 }

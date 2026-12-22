@@ -119,6 +119,7 @@ struct CDepthGpu::Impl {
     ComPtr<ID3D12Resource> image, prediction, range, validity;
     std::array<SharedTexture, 2> captures;
     std::array<SharedTexture, Slots> outputs;
+    DXGI_FORMAT outputFormat = DXGI_FORMAT_R32_FLOAT;
     std::array<ComPtr<ID3D11RenderTargetView>, 2> captureViews;
     std::array<ComPtr<ID3D11ShaderResourceView>, Slots> views;
     UINT descriptorSize = 0;
@@ -197,6 +198,34 @@ struct CDepthGpu::Impl {
         return pipeline;
     }
 
+    void CreateOutputs(DXGI_FORMAT format)
+    {
+        for (unsigned i = 0; i < slots; ++i) {
+            outputs[i].Create(device11.Get(), device.Get(), modelSize, format,
+                D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS);
+            Check(device11->CreateShaderResourceView(outputs[i].texture11.Get(), nullptr, &views[i]));
+        }
+        outputFormat = format;
+    }
+
+    void InitializeOutputs()
+    {
+        // A typed UAV store alone does not guarantee D3D11/12 texture sharing.
+        D3D12_FEATURE_DATA_FORMAT_SUPPORT support{DXGI_FORMAT_R32G32_FLOAT};
+        if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support))) &&
+            (support.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_STORE)) {
+            try {
+                CreateOutputs(support.Format);
+                return;
+            } catch (const std::runtime_error&) {
+                // Drop all partial slots before retrying at the legacy memory footprint.
+                for (auto& view : views) view.Reset();
+                for (auto& output : outputs) output = SharedTexture{};
+            }
+        }
+        CreateOutputs(DXGI_FORMAT_R32_FLOAT);
+    }
+
     void InitializeGpu()
     {
         ComPtr<IDXGIDevice> dxgi;
@@ -225,11 +254,7 @@ struct CDepthGpu::Impl {
                 D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
             Check(device11->CreateRenderTargetView(captures[bank].texture11.Get(), nullptr, &captureViews[bank]));
         }
-        for (unsigned i = 0; i < slots; ++i) {
-            outputs[i].Create(device11.Get(), device.Get(), modelSize, DXGI_FORMAT_R32_FLOAT,
-                D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS);
-            Check(device11->CreateShaderResourceView(outputs[i].texture11.Get(), nullptr, &views[i]));
-        }
+        InitializeOutputs();
         constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         constexpr auto allowUav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         const auto Pixels = UINT(modelSize.cx) * UINT(modelSize.cy);
@@ -243,9 +268,13 @@ struct CDepthGpu::Impl {
         validity = Buffer(timestamps ? ReadbackBytes : sizeof(uint32_t),
             D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
 
+        const bool paired = outputFormat == DXGI_FORMAT_R32G32_FLOAT;
+        // Both normalization variants use descriptor 3, with separate typed registers.
         const D3D12_DESCRIPTOR_RANGE ranges[] = {
             {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0},
-            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 4, 0, 0, 1}
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 2, 0, 0, 1},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, paired ? 4u : 2u, 0, 3},
+            {D3D12_DESCRIPTOR_RANGE_TYPE_UAV, 1, 3, 0, 4}
         };
         D3D12_ROOT_PARAMETER params[2]{};
         params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -260,7 +289,7 @@ struct CDepthGpu::Impl {
         packPipeline = Pipeline<"Pack">();
         rawTilePipeline = Pipeline<"RawRangeTiles">();
         rangePipeline = Pipeline<"RawRange">();
-        normalizePipeline = Pipeline<"RawNormalize">();
+        normalizePipeline = paired ? Pipeline<"RawNormalizePair">() : Pipeline<"RawNormalize">();
         CreateList(packAllocator, packList);
         CreateList(postAllocator, postList);
 
@@ -291,7 +320,7 @@ struct CDepthGpu::Impl {
                 device->CreateUnorderedAccessView(prediction.Get(), nullptr, &buffer, handleCpu);
                 handleCpu.ptr += descriptorSize;
                 D3D12_UNORDERED_ACCESS_VIEW_DESC texture{};
-                texture.Format = DXGI_FORMAT_R32_FLOAT;
+                texture.Format = outputFormat;
                 texture.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
                 device->CreateUnorderedAccessView(output.texture12.Get(), nullptr, &texture, handleCpu);
                 handleCpu.ptr += descriptorSize;
@@ -605,6 +634,10 @@ ID3D11RenderTargetView* CDepthGpu::Target(unsigned& bank) const
 SIZE CDepthGpu::ModelSize() const
 {
     return m_impl && m_impl->state == Impl::State::Ready ? m_impl->modelSize : SIZE{};
+}
+bool CDepthGpu::HasInverseDepth() const
+{
+    return m_impl && m_impl->state == Impl::State::Ready && m_impl->outputFormat == DXGI_FORMAT_R32G32_FLOAT;
 }
 ID3D11ShaderResourceView* CDepthGpu::View(unsigned slot) const { return m_impl->views[slot].Get(); }
 

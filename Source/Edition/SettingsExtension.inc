@@ -108,7 +108,11 @@
 	// Reserved legacy A/B slot, kept for Settings_t layout/preset compatibility.
 	// No GUI or runtime toggle; normalization always forces true.
 	bool bDlssSRTemporalHistory = true;
-	int reservedDlssSRMotionQuality = {}; // Legacy Settings_t slot.
+	// Reuse the retired quality slot without changing Settings_t or interpreting legacy values.
+	int reservedDlssSRMotionQuality = {};
+	// Preserve the tagged flow-only value in existing in-memory settings.
+	bool FlowOnly() const { return reservedDlssSRMotionQuality == 0x4D4603; }
+	void SetFlowOnly(bool enabled) { reservedDlssSRMotionQuality = enabled ? 0x4D4603 : 0; }
 	bool bSvdLut = false; // Legacy enable flag, also read by older callers.
 	int reservedDlssSRDepthMode = {}; // Legacy Settings_t slot.
 	bool bWaitForExtendedStartup = false; // Reuses the retired pulldown slot.
@@ -150,6 +154,7 @@
 		iMfgMultiplier = 0;
 		iMfgProcessingMode = 0;
 		SetMfgPreset(0);
+		SetFlowOnly(false);
 		bWaitForExtendedStartup = false;
 		bShowFeatureBadges = true;
 		bHideEditionOsd = false;

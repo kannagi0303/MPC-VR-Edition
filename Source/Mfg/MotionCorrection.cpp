@@ -35,9 +35,12 @@ bool MotionCorrection::Initialize(ID3D11Device* device, UINT width, UINT height)
 
 ID3D11ShaderResourceView* MotionCorrection::Filter(ID3D11Device* device, ID3D11DeviceContext* context,
     const CDlssOpticalFlow& flow, ID3D11ShaderResourceView* active, const FrameGeometry& geometry,
-    const RECT& picture, int64_t previous, int64_t current)
+    const RECT& picture, int64_t previous, int64_t current, Direction direction)
 {
-    auto* raw = flow.ForwardFlow();
+    const bool reverse = direction == Direction::PreviousToCurrent;
+    auto* raw = reverse ? flow.BackwardFlow() : flow.ForwardFlow();
+    if (!raw) return nullptr;
+    // Tiles contain absolute differences. Their timestamps stay chronological.
     const auto* tiles = geometry.differences;
     if (!tiles || !tiles->view || tiles->previous != previous || tiles->current != current ||
         !EqualRect(&tiles->visible, &geometry.crop) || IsRectEmpty(&picture) ||
@@ -63,7 +66,10 @@ ID3D11ShaderResourceView* MotionCorrection::Filter(ID3D11Device* device, ID3D11D
     auto* cb = params_.Get();
     auto* sampler = linear_.Get();
     auto* target = output_.Get();
-    ID3D11ShaderResourceView* inputs[]{raw, tiles->view, active, flow.CurrentFrame(), flow.PreviousFrame()};
+    // A vector is anchored in its own source image. Do not negate it.
+    ID3D11ShaderResourceView* inputs[]{raw, tiles->view, active,
+        reverse ? flow.PreviousFrame() : flow.CurrentFrame(),
+        reverse ? flow.CurrentFrame() : flow.PreviousFrame()};
     context->CSSetShader(shader_.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, &cb);
     context->CSSetSamplers(0, 1, &sampler);

@@ -518,7 +518,7 @@ const wchar_t* CDepth::Status() const
 bool CDepth::DrawEstimate(ID3D11DeviceContext1* context,
     ID3D11Texture2D* output, ID3D11RenderTargetView* target, const RECT& picture,
     SIZE modelSize, int64_t pts, float frameTimeMs, bool inverted,
-    ID3D11ShaderResourceView* active)
+    ID3D11ShaderResourceView* active, std::array<float, 2> inverseToDepth, const DepthPhase* phase)
 {
     if (!m_initialized || pts < 0 || modelSize.cx <= 0 || modelSize.cy <= 0 ||
         picture.right <= picture.left || picture.bottom <= picture.top)
@@ -526,10 +526,22 @@ bool CDepth::DrawEstimate(ID3D11DeviceContext1* context,
     // Harvest again at the point of consumption: capture may have polled
     // before the preceding asynchronous job finished. No wait or GPU query.
     PollCompleted();
-    // Current decoded original uses the same fixed choice as VE/Overlay.
-    // Keep the original RAW consumer restrictions, including the actual
-    // interval bound; delayed/generated phases retain their old lookup.
-    const auto estimate = pts == m_playbackPts ? SelectOriginal(pts) : EstimateAtOrBefore(pts);
+    Estimate estimate, next;
+    if (phase) {
+        // A G may read B only from its own submitted pair. Never wait or keep slot views.
+        if (inverted || inverseToDepth[0] <= 0 || !phase->motion ||
+            phase->generation != m_generation || !(phase->a < pts && pts < phase->b) ||
+            !(phase->t > 0 && phase->t < 1) || !SameColorScene(phase->a, phase->b) ||
+            phase->b - phase->a > MaxEstimateAge || !MatchesColorPicture(modelSize.cx, modelSize.cy))
+            return false;
+        estimate = EstimateAtOrBefore(phase->a);
+        next = EstimateAtOrBefore(phase->b);
+        if (estimate.pts != phase->a || next.pts != phase->b || !next.view ||
+            estimate.rotated || next.rotated) return false;
+        active = phase->active;
+    } else {
+        estimate = pts == m_playbackPts ? SelectOriginal(pts) : EstimateAtOrBefore(pts);
+    }
     const auto record = [&](const wchar_t* status) {
         if (inverted) { // MFG, not the SR consumer
             m_counters.rawMfgCheckAge = estimate.view ? pts - estimate.pts : -1;
@@ -540,8 +552,8 @@ bool CDepth::DrawEstimate(ID3D11DeviceContext1* context,
     if (estimate.pts < SceneStart(pts)) { record(L"scene mismatch"); return false; }
     if (pts - estimate.pts > CDepth::MaxEstimateAge) { record(L"too old"); return false; }
     if (!m_depthShader) { record(L"shader unavailable"); return false; }
-    if (!depthraw::Usable(estimate.pts, pts, frameTimeMs) ||
-        (pts == m_playbackPts && estimate.pts != pts && !ForFrame(pts).view)) {
+    if (!phase && (!depthraw::Usable(estimate.pts, pts, frameTimeMs) ||
+        (pts == m_playbackPts && estimate.pts != pts && !ForFrame(pts).view))) {
         record(L"PTS mismatch"); return false;
     }
 
@@ -549,10 +561,10 @@ bool CDepth::DrawEstimate(ID3D11DeviceContext1* context,
     output->GetDesc(&desc);
     const float data[20]{float(picture.left), float(picture.top), float(picture.right - picture.left),
         float(picture.bottom - picture.top), estimate.rotated ? 1.f : 0.f, inverted ? 1.f : 0.f,
-        active ? 1.f : 0.f, OutputDepthSpan};
+        active ? 1.f : 0.f, OutputDepthSpan, inverseToDepth[0], inverseToDepth[1], phase ? phase->t : 0.f};
     auto* constants = m_constants.Get();
     auto* sampler = m_sampler.Get();
-    ID3D11ShaderResourceView* inputs[]{estimate.view, nullptr, nullptr, nullptr, nullptr, active, nullptr};
+    ID3D11ShaderResourceView* inputs[]{estimate.view, next.view, phase ? phase->motion : nullptr, nullptr, nullptr, active, nullptr};
     context->UpdateSubresource(constants, 0, nullptr, data, 0, 0);
     context->PSSetConstantBuffers(0, 1, &constants);
     context->PSSetSamplers(0, 1, &sampler);
@@ -565,7 +577,7 @@ bool CDepth::DrawEstimate(ID3D11DeviceContext1* context,
     context->OMSetRenderTargets(0, nullptr, nullptr);
     ID3D11ShaderResourceView* empty[std::size(inputs)]{};
     context->PSSetShaderResources(0, UINT(std::size(empty)), empty);
-    record(L"used");
+    record(inverseToDepth[0] > 0.f ? L"used (perspective)" : L"used");
     TraceDepth().Record(inverted ? "mfg_use" : "sr_use", pts, estimate.pts);
     return true;
 }

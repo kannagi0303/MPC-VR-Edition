@@ -265,6 +265,13 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
             ++b.skippedCapture;
             continue;
         }
+        // Preserve every thumbnail signature for cuts. Only representative
+        // originals need a full inference once a buffered shot has evidence.
+        if (!capture.fence && frame->signatureReady && !SceneNeedsLut(capture.pts, frame->signature)) {
+            capture.input.reset();
+            capture.pts = INVALID_TIME;
+            continue;
+        }
         if (!oldest || capture.pts < oldest->pts) oldest = &capture;
     }
     if (!oldest) return;

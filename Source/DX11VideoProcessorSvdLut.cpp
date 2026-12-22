@@ -533,7 +533,7 @@ ID3D11ShaderResourceView* CDX11VideoProcessor::PrepareFarDimmingField(const Tex2
 HRESULT CDX11VideoProcessor::ApplyPerceptual(const Tex2D_t& source, ID3D11Texture2D* target,
     const CRect& area, const CRect& visible, CPoint offset, REFERENCE_TIME pts,
     int mode, ID3D11ShaderResourceView* lut, std::array<float, 3> tone, bool useTone,
-    float blend, bool allowDepth)
+    float blend, bool allowDepth, const SceneFrame* scene)
 {
     if (!PerceptualEnabled() || !target || (mode != 0 && mode != 2) || (mode == 2 && !lut)) return S_FALSE;
     if (PreparePerceptualShader(mode) != S_OK) return S_FALSE;
@@ -544,9 +544,9 @@ HRESULT CDX11VideoProcessor::ApplyPerceptual(const Tex2D_t& source, ID3D11Textur
     ID3D11ShaderResourceView* depth = nullptr;
     ID3D11ShaderResourceView* farMask = nullptr;
     // FIX05: Color Enhancement controls the independent stabilized depth-exposure field.
-    // Effective strength already includes the master switch. Apply only to original producers.
+    // Deferred frames sample the producer's immutable field without advancing history.
     constexpr float maxFarDimming = 0.075f;
-    const float farStrength = m_adaptiveTone.sourceComposition
+    const float farStrength = (scene || m_adaptiveTone.sourceComposition)
         ? maxFarDimming * (std::clamp(m_pFilter->m_videoEnhancement.load(), 0, 100) / 100.f) : 0.f;
     float confidence = 0.0f, rotated = 0.0f;
     // The source depth is only safe at exact picture geometry. There is no
@@ -555,7 +555,14 @@ HRESULT CDX11VideoProcessor::ApplyPerceptual(const Tex2D_t& source, ID3D11Textur
     const bool exact=m_depth.MatchesColorPicture(visible.Width(),visible.Height());
     const bool producerScale=m_adaptiveTone.sourceComposition && !CanProjectJvr() &&
         MfgDepthSourceEligible() && m_renderRect==m_videoRect && m_depth.MatchesColorSource(modelSize.cx,modelSize.cy);
-    if (allowDepth && pts >= 0 && (UsesDepthSr() || UsesDepthMfg()) &&
+    if (scene) {
+        if (allowDepth && scene->depth) {
+            confidence = 0.50f;
+            depth = scene->depth;
+            rotated = scene->rotated ? 1.f : 0.f;
+            farMask = scene->farMask;
+        }
+    } else if (allowDepth && pts >= 0 && (UsesDepthSr() || UsesDepthMfg()) &&
         visible == area && offset == CPoint(0, 0) && (exact || producerScale)) {
         if (m_adaptiveTone.sourceComposition && (farStrength > 0.f ||
             m_pFilter->m_memoryColor.load() || m_pFilter->m_skinTone.load())) {
@@ -574,7 +581,7 @@ HRESULT CDX11VideoProcessor::ApplyPerceptual(const Tex2D_t& source, ID3D11Textur
         }
     }
     // Keep history mutation on the original composition path, not CPU bytecode preflight.
-    if(m_adaptiveTone.sourceComposition && (farStrength<=0.f || !farMask)) ResetFarDimmingField();
+    if(!scene && m_adaptiveTone.sourceComposition && (farStrength<=0.f || !farMask)) ResetFarDimmingField();
     const float adaptiveToneWeight=BindAdaptiveTone(pts);
     const float cb[24] = {
         float(visible.left), float(visible.top),
@@ -587,8 +594,7 @@ HRESULT CDX11VideoProcessor::ApplyPerceptual(const Tex2D_t& source, ID3D11Textur
         mode == 2 && useTone ? 1.0f : 0.0f,
         0.0f, 0.0f,
         // [0.2.3] Mode 2 uses the requested calibrated strength on the first valid
-        // Only an original producer draw can darken by depth. Missing/stale
-        // maps are neutral; no independent depth matte after MFG.
+        // Missing depth is neutral. Only originals create the mask.
         farMask ? farStrength : 0.f, 1.0f,
         BindSvdLutOutputDither(target, !m_adaptiveTone.sourceComposition && (mode != 0 || adaptiveToneWeight>0)), adaptiveToneWeight, 0, 0
     };
@@ -678,3 +684,4 @@ void CDX11VideoProcessor::DrawPerceptual(ID3D11Texture2D* target,
 }
 
 #include "Edition/SvdLutRawMode.inc"
+#include "Edition/SceneOutput.inc"

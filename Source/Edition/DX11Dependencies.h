@@ -17,6 +17,7 @@ namespace edition { struct VideoFrame; }
 #include "Depth/Depth.h"
 #include "DLSS/SvdLutModel.h"
 #include "SvdLutTemporalStatistics.h"
+#include "SceneLut.h"
 #include "Mfg/FrameQueue.h"
 #include "Mfg/LiveFlowGroups.h"
 #include "Mfg/LiveFlowGroupPacing.h"
