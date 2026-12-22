@@ -12,6 +12,9 @@ inline constexpr unsigned Size = 256;
 inline constexpr size_t PixelBytes = 4 * sizeof(float);
 inline constexpr size_t MinPitch = Size * PixelBytes;
 
+// Call only after CPUInfo::HaveAVX2(). Keep the scalar reference usable on its own.
+bool ReadPlanarAvx2(const uint8_t* data, size_t pitch, std::array<float, 3 * Size * Size>& image);
+
 inline float Code(const uint8_t* data, size_t pitch, unsigned x, unsigned y, unsigned c)
 {
     float value;

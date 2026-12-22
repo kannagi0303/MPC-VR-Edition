@@ -245,7 +245,8 @@ void CVRMainPPage::SetEditionControls()
     }
 	CheckDlgButton(IDC_SHOW_DEPTH_OVERLAY, m_SetsPP.bShowDepthOverlay ? BST_CHECKED : BST_UNCHECKED);
 	CheckDlgButton(IDC_MFG_FEATURE_BADGES, m_SetsPP.bShowFeatureBadges ? BST_CHECKED : BST_UNCHECKED);
-	CheckDlgButton(IDC_SHOW_EDITION_OSD, m_SetsPP.bHideEditionOsd ? BST_UNCHECKED : BST_CHECKED);
+	ComboBox_SelectByItemData(m_extendedPane, IDC_SHOW_EDITION_OSD, m_SetsPP.BadgePosition());
+	CheckDlgButton(IDC_SHOW_STARTUP_LOGO, m_SetsPP.ShowStartupLogo() ? BST_CHECKED : BST_UNCHECKED);
 	CheckDlgButton(IDC_EDITION_STATS_DETAILS, m_SetsPP.bShowEditionDetails ? BST_CHECKED : BST_UNCHECKED);
 	ComboBox_SelectByItemData(m_extendedPane, IDC_MFG_PROCESSING_MODE, m_SetsPP.iMfgProcessingMode);
 	ComboBox_SelectByItemData(m_extendedPane, IDC_EXTENDED_STARTUP, m_SetsPP.bWaitForExtendedStartup);
@@ -278,6 +279,7 @@ void CVRMainPPage::EnableEditionControls()
 	const BOOL canUseDlssSR = m_SetsPP.bUseD3D11 && IsWindows10OrGreater();
 	GetDlgItem(IDC_MFG_FEATURE_BADGES).EnableWindow(m_SetsPP.bUseD3D11);
 	GetDlgItem(IDC_SHOW_EDITION_OSD).EnableWindow(m_SetsPP.bUseD3D11);
+	GetDlgItem(IDC_SHOW_STARTUP_LOGO).EnableWindow(m_SetsPP.bUseD3D11);
 	GetDlgItem(IDC_EDITION_STATS_DETAILS).EnableWindow(m_SetsPP.bUseD3D11 && m_SetsPP.bShowFeatureBadges);
 	const bool srEnabled = canUseDlssSR && m_SetsPP.bDlssSR;
 	GetDlgItem(IDC_DEPTH_MODE).EnableWindow(canUseDlssSR);
@@ -387,13 +389,18 @@ HRESULT CVRMainPPage::InitializeEditionControls()
 	ComboBox_AddStringData(m_extendedPane, IDC_JVR_EYE, L"Right eye", 1);
 	ComboBox_AddStringData(m_extendedPane, IDC_FRAME_GENERATOR, L"DLSS MFG", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_FRAME_GENERATOR, L"Optical Flow", 1);
+	ComboBox_AddStringData(m_extendedPane, IDC_SHOW_EDITION_OSD, L"Off", 0);
+	ComboBox_AddStringData(m_extendedPane, IDC_SHOW_EDITION_OSD, L"Top left", 1);
+	ComboBox_AddStringData(m_extendedPane, IDC_SHOW_EDITION_OSD, L"Top right", 2);
+	ComboBox_AddStringData(m_extendedPane, IDC_SHOW_EDITION_OSD, L"Bottom left", 3);
+	ComboBox_AddStringData(m_extendedPane, IDC_SHOW_EDITION_OSD, L"Bottom right", 4);
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"Default (NVIDIA)", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"A - General", 'A');
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PRESET, L"C - Performance", 'C');
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PROCESSING_MODE,
-		L"Upscale then MFG", 0);
+		L"Upscale first", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_MFG_PROCESSING_MODE,
-		L"MFG then upscale", 1);
+		L"Generate first", 1);
 
 	ComboBox_AddStringData(m_extendedPane, IDC_EXTENDED_STARTUP, L"Play first", 0);
 	ComboBox_AddStringData(m_extendedPane, IDC_EXTENDED_STARTUP, L"Wait for Extended", 1);
@@ -417,7 +424,7 @@ void CVRMainPPage::AddEditionHints()
         L"Forward/backward Optical Flow validation is requested automatically.\n"
         L"Requires NVIDIA RTX, 8-bit SDR and edition\\nvngx_dlss.dll. The processing order controls the MFG slot.");
 	AddHint(IDC_MFG_PROCESSING_MODE,
-		L"Choose whether to upscale before or after MFG. Both orders support RTX VSR and DLSS SR.\n"
+		L"Choose whether to upscale before or after frame generation. Both orders support RTX VSR and DLSS SR.\n"
 		L"After-MFG upscaling uses the native-size path when the video and output support it.\n"
 		L"The new order applies immediately. Pending original frames are presented before the route changes; a brief pause is possible.");
 	AddHint(IDC_EXTENDED_STARTUP,
@@ -440,7 +447,8 @@ void CVRMainPPage::AddEditionHints()
 		L"Arrows point from the current source frame to the previous source frame.");
 	AddHint(IDC_MFG_FEATURE_BADGES,
 		L"Use the compact Edition playback statistics.");
-	AddHint(IDC_SHOW_EDITION_OSD, L"Briefly show playback improvements after they become available.");
+	AddHint(IDC_SHOW_EDITION_OSD, L"Show expected playback technologies once at startup. FPS is the target rate.");
+	AddHint(IDC_SHOW_STARTUP_LOGO, L"Show the Edition logo for five seconds when playback starts. Independent of playback status.");
 	AddHint(IDC_EDITION_STATS_DETAILS, L"Show Edition playback diagnostics when Show statistics is enabled.");
 	AddHint(IDC_FRAME_GENERATOR, L"Choose DLSS MFG or full-frame optical flow interpolation. Both use automatic motion correction.");
 	AddHint(IDC_MFG_PRESET,
@@ -490,7 +498,10 @@ HRESULT CVRMainPPage::ReadEditionControls()
         if(m_colorCaptured[i] && m_enhancementEnabled && !CommitNumericEdit(ColorLabels[i])) return E_FAIL;
     }
 	m_SetsPP.bShowFeatureBadges = IsDlgButtonChecked(IDC_MFG_FEATURE_BADGES) == BST_CHECKED;
-	m_SetsPP.bHideEditionOsd = IsDlgButtonChecked(IDC_SHOW_EDITION_OSD) != BST_CHECKED;
+	const auto corner = ComboBox_GetCurItemData(m_extendedPane, IDC_SHOW_EDITION_OSD);
+	if (corner < 0 || corner > 4) return E_INVALIDARG;
+	m_SetsPP.SetBadgePosition(static_cast<unsigned>(corner));
+	m_SetsPP.SetShowStartupLogo(IsDlgButtonChecked(IDC_SHOW_STARTUP_LOGO) == BST_CHECKED);
 	m_SetsPP.bShowEditionDetails = IsDlgButtonChecked(IDC_EDITION_STATS_DETAILS) == BST_CHECKED;
     const LRESULT srLimit = ComboBox_GetCurItemData(m_extendedPane, IDC_DLSS_SR_SOURCE_LIMIT);
     if (srLimit < DLSSSR_SOURCE_Disable || srLimit > DLSSSR_SOURCE_1440p) return E_INVALIDARG;
@@ -583,8 +594,8 @@ bool CVRMainPPage::OnEditionMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
                 EnableEditionControls();
                 return true;
             }
-			if (nID == IDC_SHOW_EDITION_OSD) {
-				m_SetsPP.bHideEditionOsd = IsDlgButtonChecked(nID) != BST_CHECKED;
+			if (nID == IDC_SHOW_STARTUP_LOGO) {
+				m_SetsPP.SetShowStartupLogo(IsDlgButtonChecked(nID) == BST_CHECKED);
 				SetDirty();
 				return TRUE;
 			}
@@ -626,6 +637,14 @@ bool CVRMainPPage::OnEditionMessage(UINT uMsg, WPARAM wParam, LPARAM lParam)
 			}
 		}
 		if (action == CBN_SELCHANGE) {
+			if (nID == IDC_SHOW_EDITION_OSD) {
+				lValue = ComboBox_GetCurItemData(m_extendedPane, nID);
+				if (lValue >= 0 && lValue <= 4) {
+					m_SetsPP.SetBadgePosition(static_cast<unsigned>(lValue));
+					SetDirty();
+				}
+				return TRUE;
+			}
 			if (nID == IDC_DEPTH_MODE) {
 				const LRESULT mode = ComboBox_GetCurItemData(m_extendedPane, nID);
 				if (mode >= ZIPDEPTH_Both && mode <= ZIPDEPTH_Disable) {

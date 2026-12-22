@@ -6,6 +6,7 @@
 #include "VideoRenderer.h"
 #include "Shaders.h"
 #include "Edition/AdaptiveToneShader.h"
+#include "Utils/CPUInfo.h"
 #include <thread>
 #include <d3dcompiler.h>
 #include <cstring>
@@ -113,7 +114,10 @@ void CDX11VideoProcessor::PollAdaptiveTone(REFERENCE_TIME pts,REFERENCE_TIME pri
     a.pending=false;
     if(SUCCEEDED(hr)) {
         if(a.capturePts!=INVALID_TIME && map.RowPitch>=SampleWidth*4*sizeof(float)) {
-            const auto sample=ReadObservation(static_cast<const float*>(map.pData),map.RowPitch/sizeof(float));
+            const auto* pixels = static_cast<const float*>(map.pData);
+            const auto stride = map.RowPitch / sizeof(float);
+            const auto sample = CPUInfo::HaveAVX2() ? ReadObservationAvx2(pixels, stride)
+                                                   : ReadObservation(pixels, stride);
             if(AdaptiveToneSupported()) {
                 if (!a.capturePrimed && a.sourceComposition)
                     m_sceneAnalysis.observed.emplace(a.capturePts, sample);
@@ -405,7 +409,8 @@ HRESULT CDX11VideoProcessor::DrawAdaptiveTone(const Tex2D_t& source,ID3D11Textur
     m_pDeviceContext->UpdateSubresource(a.constants,0,nullptr,cb,0,0);
     const auto hr=TextureCopyRect(source,target,src,dst,a.shader,a.constants,0,false,scaled);
     UnbindAdaptiveTone(); ID3D11ShaderResourceView* empty=nullptr; m_pDeviceContext->PSSetShaderResources(4,1,&empty);
-    a.applied=hr==S_OK; return hr;
+    a.applied=hr==S_OK;
+    return hr;
 }
 bool CDX11VideoProcessor::CopyAdaptiveTonePicture(ID3D11Texture2D* target,const CRect& picture,CRect& visible,CRect& local) {
     if(!target) return false;

@@ -70,7 +70,10 @@ int main() try {
         loaded.GetSvdLutStrength() == 67 && !loaded.bMfgLowMotion, "Edition settings and scope");
     Require(!loaded.bShowFeatureBadges && loaded.bShowEditionDetails && loaded.bHideEditionOsd, "Legacy OSD preference migration");
     input.values[L"ShowEditionOSD"] = 1;
+    Require(loaded.ShowStartupLogo(), "Missing startup logo setting must default on");
+    input.values[L"ShowStartupLogo"] = 0;
     SettingsPersistence::ReadSettings(input, loaded);
+    Require(!loaded.ShowStartupLogo(), "Startup logo opt-out ignored");
     Require(!loaded.bShowFeatureBadges && !loaded.bHideEditionOsd, "Independent OSD preference");
     Require(std::wstring(loaded.szDlssSRDllPath) == L"test-only.dll", "Edition string settings");
     Require(loaded.iSdrPeakWindowMs == peakWindow && loaded.iSdrPeakFloorNits == peakFloor &&
@@ -79,10 +82,21 @@ int main() try {
     Require(loaded.iSdrPeakWindowMs == SDR_PEAK_WINDOW_MIN && loaded.iSdrPeakFloorNits == SDR_PEAK_FLOOR_MIN &&
         !loaded.bSdrPeakSceneCuts, "Startup must retain native registry-only tuning");
 
+    Require(loaded.BadgePosition()==1, "Old enabled badges must default to top left");
+    for (unsigned corner : {0u,1u,2u,3u,4u}) {
+        MemoryRegistry persisted;
+        loaded.SetBadgePosition(corner);
+        SettingsPersistence::WriteSettings(persisted,loaded);
+        Settings_t readBack;
+        SettingsPersistence::ReadSettings(persisted,readBack);
+        Require(readBack.BadgePosition()==corner && !readBack.ShowStartupLogo(),"Corner persistence");
+    }
+    loaded.SetBadgePosition(1);
     MemoryRegistry saved;
     SettingsPersistence::WriteSettings(saved, loaded);
     Require(edition::VerifySavedSettings(saved, loaded) == S_OK, "Save verification");
     Require(saved.values.at(L"ShowEditionOSD") == 1, "Independent OSD persistence");
+    Require(saved.values.at(L"ShowStartupLogo") == 0, "Startup logo persistence");
     Require(saved.values.at(L"UseD3D11") == 0 && saved.values.at(L"MfgMultiplier") == 7 &&
         saved.values.at(L"SvdLutStrength") == 67, "Native and Edition write composition");
     Require(!saved.values.count(L"SdrPeakWindowMs") && !saved.values.count(L"SdrPeakFloorNits") &&

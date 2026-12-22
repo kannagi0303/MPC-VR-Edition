@@ -19,11 +19,13 @@ public:
     bool Locked() const noexcept { return locked; }
 
     bool Add(const std::shared_ptr<const svdlut::Parameters>& lut,
-             const svdlut::b2::refined::SourceSamples& samples)
+             const svdlut::b2::refined::SourceSamples& samples,
+             const svdlut::temporal::Features& features)
     {
         if (locked || count == Capacity || !lut) return false;
         auto& candidate = candidates[count];
-        if (!svdlut::temporal::BuildColorFeatures(Packed(*lut), candidate.features)) return false;
+        // The worker result and its features were published together by PollSvdLutTemporalQueue.
+        candidate.features = features;
         candidate.samples = samples;
         candidate.lut = lut;
         ++count;

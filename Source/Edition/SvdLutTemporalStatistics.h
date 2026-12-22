@@ -71,21 +71,24 @@ struct Summary {
 
 inline float ClampUnit(float value) { return (std::clamp)(value, 0.0f, 1.0f); }
 
+// Neutral tones, skin-relevant tones, primaries, and mixed saturations.
+// Each feature has the same semantics as SampleLevel() in the RAW shader.
+inline constexpr std::array<std::array<float, 3>, ProbeCount> ColorProbes{{
+    {{.08f, .08f, .08f}}, {{.22f, .22f, .22f}},
+    {{.40f, .40f, .40f}}, {{.60f, .60f, .60f}},
+    {{.80f, .80f, .80f}}, {{.94f, .94f, .94f}},
+    {{.68f, .45f, .33f}}, {{.43f, .28f, .20f}},
+    {{.82f, .25f, .23f}}, {{.30f, .75f, .26f}},
+    {{.25f, .36f, .85f}}, {{.82f, .73f, .28f}},
+    {{.72f, .27f, .63f}}, {{.24f, .72f, .68f}},
+    {{.68f, .59f, .46f}}, {{.23f, .34f, .47f}}
+}};
+
+bool BuildColorFeaturesAvx2(std::span<const float> packed, Features& result);
+
 inline bool BuildColorFeatures(std::span<const float> packed, Features& result)
 {
     if (packed.size() != PackedValues) return false;
-    // Neutral tones, skin-relevant tones, primaries, and mixed saturations.
-    // Each feature has the same semantics as SampleLevel() in the RAW shader.
-    constexpr std::array<std::array<float, 3>, ProbeCount> probes{{
-        {{.08f, .08f, .08f}}, {{.22f, .22f, .22f}},
-        {{.40f, .40f, .40f}}, {{.60f, .60f, .60f}},
-        {{.80f, .80f, .80f}}, {{.94f, .94f, .94f}},
-        {{.68f, .45f, .33f}}, {{.43f, .28f, .20f}},
-        {{.82f, .25f, .23f}}, {{.30f, .75f, .26f}},
-        {{.25f, .36f, .85f}}, {{.82f, .73f, .28f}},
-        {{.72f, .27f, .63f}}, {{.24f, .72f, .68f}},
-        {{.68f, .59f, .46f}}, {{.23f, .34f, .47f}}
-    }};
     const auto plane = [&](size_t layer, float u, float v, size_t channel) {
         const float fx = ClampUnit(u) * float(LutWidth - 1);
         const float fy = ClampUnit(v) * float(LutWidth - 1);
@@ -101,8 +104,8 @@ inline bool BuildColorFeatures(std::span<const float> packed, Features& result)
         return top + ty * (bottom - top);
     };
     for (size_t variant = 0; variant < EdgeVariants; ++variant) {
-        for (size_t i = 0; i < probes.size(); ++i) {
-            const auto& rgb = probes[i];
+        for (size_t i = 0; i < ColorProbes.size(); ++i) {
+            const auto& rgb = ColorProbes[i];
             for (size_t c = 0; c < 3; ++c) {
                 const float value = plane(variant * 3, rgb[0], rgb[1], c) +
                     plane(variant * 3 + 1, rgb[0], rgb[2], c) +

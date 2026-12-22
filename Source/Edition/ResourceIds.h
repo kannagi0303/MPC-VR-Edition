@@ -17,6 +17,9 @@
 #define IDC_DLSS_SR_SOURCE_LIMIT      5013
 #define IDC_EDITION_STATS_DETAILS     5014
 #define IDC_SHOW_EDITION_OSD          5068
+#define IDC_SHOW_STARTUP_LOGO         5071
+#define IDF_EDITION_STARTUP_MARK      5072
+#define IDF_EDITION_BADGES            5073
 #define IDC_FRAME_GENERATOR                5070
 #define IDC_MFG_PRESET                5069
 #define IDC_MFG_LOW_MOTION                5020

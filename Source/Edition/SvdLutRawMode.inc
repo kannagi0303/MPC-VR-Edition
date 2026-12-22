@@ -180,7 +180,10 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
             svdlut::temporal::Features features{};
             constexpr size_t Values = sizeof(svdlut::Parameters::lut) / sizeof(float);
             const auto packed = std::span<const float>(&result.parameters->lut[0][0], Values);
-            if (svdlut::temporal::BuildColorFeatures(packed, features)) {
+            const bool valid = CPUInfo::HaveAVX2()
+                ? svdlut::temporal::BuildColorFeaturesAvx2(packed, features)
+                : svdlut::temporal::BuildColorFeatures(packed, features);
+            if (valid) {
                 // Preserve a completed result even if the corresponding frame
                 // was evicted while the GPU worker was running.
                 if (b.heldPts == INVALID_TIME || b.inFlightPts >= b.heldPts) {

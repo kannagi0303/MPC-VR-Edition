@@ -2,6 +2,7 @@
 #include "stdafx.h"
 #include "Edition/SvdLutStrength.h"
 #include "Edition/SvdLutInput.h"
+#include "Utils/CPUInfo.h"
 #include "Edition/VideoEnhancementStartup.h"
 #include "Edition/AdaptiveToneShader.h"
 #include <algorithm>
@@ -207,7 +208,10 @@ std::unique_ptr<svdlut::Image> ReadSvdLutImage(const uint8_t* data, size_t strid
 {
     auto image = std::unique_ptr<svdlut::Image>(new (std::nothrow) svdlut::Image);
     if (!image) return {};
-    if (!svdlut::input::ReadPlanar(data, stride, *image)) return {};
+    const bool ok = CPUInfo::HaveAVX2()
+        ? svdlut::input::ReadPlanarAvx2(data, stride, *image)
+        : svdlut::input::ReadPlanar(data, stride, *image);
+    if (!ok) return {};
     return image;
 }
 

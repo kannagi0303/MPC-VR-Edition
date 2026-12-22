@@ -102,7 +102,17 @@
 	unsigned iMfgProcessingMode = 0; // 0 Quality: VSR -> MFG; 1 Performance: MFG -> VSR
 	bool bShowFeatureBadges = true; // Edition Statistics, using the existing settings slot and key.
 	BYTE svdLutStrength = 0; // Reuses the retired processing-resolution slot.
-	bool bHideEditionOsd = false; // Reuses retired one-byte slot; independent of Statistics.
+	bool bHideEditionOsd = false; // Preserve the legacy independent switch.
+	// Tagged corners in a retired slot preserve Settings_t size and old presets.
+	unsigned BadgePosition() const {
+		if (bHideEditionOsd) return 0;
+		const int tag = reservedDlssSRPreset;
+		return tag >= 0x424702 && tag <= 0x424704 ? unsigned(tag & 255) : 1u;
+	}
+	void SetBadgePosition(unsigned pos) {
+		bHideEditionOsd = pos == 0;
+		reservedDlssSRPreset = pos >= 2 && pos <= 4 ? int(0x424700 | pos) : 0;
+	}
 	bool bShowEditionDetails = false; // Uses the alignment byte before iDlssSRSourceLimit.
     int iDlssSRSourceLimit = DLSSSR_SOURCE_Disable; // Appended: preserve the existing settings layout.
 	// Reserved legacy A/B slot, kept for Settings_t layout/preset compatibility.
@@ -115,6 +125,9 @@
 	void SetFlowOnly(bool enabled) { reservedDlssSRMotionQuality = enabled ? 0x4D4603 : 0; }
 	bool bSvdLut = false; // Legacy enable flag, also read by older callers.
 	int reservedDlssSRDepthMode = {}; // Legacy Settings_t slot.
+	// Only the tagged value opts out. Old depth modes keep the default.
+	bool ShowStartupLogo() const { return reservedDlssSRDepthMode != 0x4C4F474F; }
+	void SetShowStartupLogo(bool show) { reservedDlssSRDepthMode = show ? 0 : 0x4C4F474F; }
 	bool bWaitForExtendedStartup = false; // Reuses the retired pulldown slot.
 	bool bMfgLowMotion = false;
 	bool bUseZipDepthSr = false;
@@ -157,7 +170,8 @@
 		SetFlowOnly(false);
 		bWaitForExtendedStartup = false;
 		bShowFeatureBadges = true;
-		bHideEditionOsd = false;
+		SetBadgePosition(1);
+		SetShowStartupLogo(true);
 		bShowEditionDetails = false;
         iDlssSRSourceLimit = DLSSSR_SOURCE_Disable;
 		bDlssSRTemporalHistory = true;

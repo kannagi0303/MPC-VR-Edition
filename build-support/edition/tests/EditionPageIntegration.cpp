@@ -581,17 +581,30 @@ void Run(HMODULE module, bool profiles) {
         page.Click(IDC_EDITION_STATS_DETAILS, true);
         page.Click(IDC_MFG_FEATURE_BADGES, false);
         Require(IsWindowEnabled(page.Control(IDC_SHOW_EDITION_OSD)), "OSD must remain independent");
-        page.Click(IDC_SHOW_EDITION_OSD, false);
+        Require(SendMessageW(page.Control(IDC_SHOW_EDITION_OSD),CB_GETCOUNT,0,0)==5,"Missing badge corners");
+        for (int corner : {2,3,4,1}) {
+            page.Select(IDC_SHOW_EDITION_OSD, corner);
+            Check(page.object->Apply(), "Apply badge corner");
+            Require(page.renderer.settings.BadgePosition()==unsigned(corner),"Wrong badge corner");
+        }
+        page.Select(IDC_SHOW_EDITION_OSD, 0);
+        Require(IsWindowEnabled(page.Control(IDC_SHOW_STARTUP_LOGO)) &&
+            SendMessageW(page.Control(IDC_SHOW_STARTUP_LOGO), BM_GETCHECK, 0, 0) == BST_CHECKED,
+            "Startup logo must default on independently of OSD");
+        page.Click(IDC_SHOW_STARTUP_LOGO, false);
         Require(!IsWindowEnabled(page.Control(IDC_EDITION_STATS_DETAILS)) &&
             SendMessageW(page.Control(IDC_EDITION_STATS_DETAILS), BM_GETCHECK, 0, 0) == BST_CHECKED,
             "Edition information did not preserve the disabled details preference");
         Check(page.object->Apply(), "Apply Edition information off");
+        Require(!page.renderer.settings.ShowStartupLogo(), "Startup logo did not apply");
+        page.Click(IDC_SHOW_STARTUP_LOGO, true);
         Require(!page.renderer.settings.bShowFeatureBadges && page.renderer.settings.bShowEditionDetails && page.renderer.settings.bHideEditionOsd,
             "Edition OSD preferences did not apply independently of native statistics");
         page.Click(IDC_MFG_FEATURE_BADGES, true);
-        page.Click(IDC_SHOW_EDITION_OSD, true);
+        page.Select(IDC_SHOW_EDITION_OSD, 4);
         Require(IsWindowEnabled(page.Control(IDC_EDITION_STATS_DETAILS)), "Edition details did not recover");
         page.Cancel();
+        Require(!page.renderer.settings.ShowStartupLogo(), "Cancel changed the applied startup logo");
         Require(!page.renderer.settings.bShowFeatureBadges && page.renderer.settings.bShowEditionDetails && page.renderer.settings.bHideEditionOsd,
             "Cancel lost the applied Edition information preferences");
     }

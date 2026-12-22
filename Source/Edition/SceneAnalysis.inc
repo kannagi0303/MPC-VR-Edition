@@ -128,7 +128,7 @@ void CDX11VideoProcessor::AdvanceSceneAnalysis(REFERENCE_TIME deadline)
                 continue;
             if (!best || f.pts < best->pts) best = &f;
         }
-        if (best && grade.samples.Add(best->parameters,best->b2Samples)) {
+        if (best && grade.samples.Add(best->parameters, best->b2Samples, best->colorFeatures)) {
             grade.nextSample = best->pts + SceneSampleSpacing;
             if (!grade.lut) {
                 // Safe fallback for a presentation deadline before the fifth result.
