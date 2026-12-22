@@ -34,7 +34,7 @@ Under **Edition Extended**, turn on **Enable frame generation (Auto)** and choos
 | **Optical Flow** | Uses motion in both directions to interpolate the full picture without running DLSS MFG. |
 | **DLSS SR / DLAA** | Sets the largest source resolution eligible for DLSS. For 8-bit SDR video, Edition uses Super Resolution when upscaling and DLAA at native resolution. |
 | **RTX Video Super Resolution** | Upscales video through the NVIDIA video processor. Select it under **Super resolution** on the **Renderer** tab with DLSS SR / DLAA disabled. |
-| **Order** | Choose **Upscale then MFG** to give MFG a larger image or **MFG then upscale** to work at source size when supported. Both orders support DLSS SR or RTX Video Super Resolution on compatible playback paths. |
+| **Order** | **Upscale first** enlarges the picture before frame generation. **Generate first** generates frames at source size when supported, then upscales the result. Both orders support DLSS SR and RTX Video Super Resolution on compatible playback paths. |
 | **Startup** | **Play first** (default) starts playback while features load. **Wait for Extended** prepares enabled MFG and DLSS SR features before playback. MFG needs two source frames to start. |
 
 Edition prioritizes original frames. If playback falls behind, it can skip late generated frames to maintain sync. Some playback paths resize the video before MFG even when both upscalers are off.
