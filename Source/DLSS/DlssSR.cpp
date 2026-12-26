@@ -100,14 +100,14 @@ struct CDlssSR::Session
 	CComPtr<ID3D11DeviceContext1> context;
 	CComPtr<ID3DDeviceContextState> state;
 	CComPtr<ID3D11VertexShader> vertex;
-	CComPtr<ID3D11PixelShader> luma, vectors, validatedVectors, costValidatedVectors;
+	CComPtr<ID3D11PixelShader> nativePair, luma, vectors, validatedVectors, costValidatedVectors;
 	CComPtr<ID3D11PixelShader> refinedVectors, refinedCostVectors;
     bool depthActive = false;
     bool phaseDepthActive = false;
     bool depthIsFlat = true;
     bool perspectiveDepth = false;
 	CComPtr<ID3D11Buffer> constants;
-	CComPtr<ID3D11RenderTargetView> depthView, motionView;
+	CComPtr<ID3D11RenderTargetView> inputView, depthView, motionView;
 	Tex2D_t input, output, depth, motion;
 	bool validateMotion = false;
 	bool costValidatedMotion = false;
@@ -590,6 +590,7 @@ struct CDlssSR::Session
 			NVSDK_NGX_D3D11_ReleaseFeature(feature);
 			feature = nullptr;
 		}
+		inputView.Release();
 		depthView.Release();
 		motionView.Release();
 		validateMotion = false;
@@ -623,6 +624,10 @@ struct CDlssSR::Session
 			    FAILED(device->CreatePixelShader(vectorsCode->GetBufferPointer(), vectorsCode->GetBufferSize(), nullptr, &vectors))) {
 				return false;
 			}
+			CComPtr<ID3DBlob> pairCode;
+			if (SUCCEEDED((edition::CompileFixedShader<mfg::MotionShaders,"NativeColorLuma","ps_5_0">(&pairCode)))) {
+				device->CreatePixelShader(pairCode->GetBufferPointer(), pairCode->GetBufferSize(), nullptr, &nativePair);
+			}
 			D3D11_BUFFER_DESC desc{};
 			desc.ByteWidth = 32;
 			desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
@@ -630,6 +635,7 @@ struct CDlssSR::Session
 				return false;
 			}
 		}
+		if (nativePair) device->CreateRenderTargetView(input.pTexture, nullptr, &inputView);
 		// Compile the alternatives here so binding flow cannot compile shaders.
 		if (!validationShadersPrepared) {
 			const auto createShader = [&]<auto& Source, edition::FixedShaderString Entry>(CComPtr<ID3D11PixelShader>& shader) {
@@ -814,7 +820,7 @@ struct CDlssSR::Session
 	}
 
 	bool Evaluate(REFERENCE_TIME pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame,
-		ID3D11ShaderResourceView* cleanSource, const DepthPhase* phase, std::unique_lock<std::mutex>& ngxLock)
+		ID3D11ShaderResourceView* cleanSource, const DepthPhase* phase, ID3D11ShaderResourceView* nativeInput, std::unique_lock<std::mutex>& ngxLock)
 	{
 		// Keep one depth encoding across the whole route, even on a cache miss.
 		const UINT w = input.desc.Width, h = input.desc.Height;
@@ -857,10 +863,13 @@ struct CDlssSR::Session
 		context->VSSetShader(vertex, nullptr, 0);
 		bool hasMotion = false;
 		ID3D11ShaderResourceView* empty[4] = {};
-		context->PSSetShader(luma, nullptr, 0);
-		context->PSSetShaderResources(0, 1, &input.pShaderResource.p);
+		// Write the current flow slot only after cache-hit and history decisions.
 		auto* target = flow.FrameTarget();
-		context->OMSetRenderTargets(1, &target, nullptr);
+		ID3D11RenderTargetView* outputs[] = {inputView.p, target};
+		auto* pixels = nativeInput ? nativeInput : input.pShaderResource.p;
+		context->PSSetShader(nativeInput ? nativePair.p : luma.p, nullptr, 0);
+		context->PSSetShaderResources(0, 1, &pixels);
+		context->OMSetRenderTargets(nativeInput ? 2 : 1, nativeInput ? outputs : &target, nullptr);
 		context->Draw(3, 0);
 		context->OMSetRenderTargets(0, nullptr, nullptr);
 		context->PSSetShaderResources(0, 4, empty);
@@ -1203,8 +1212,13 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 	}
 }
 
+bool CDlssSR::CanPairNativeInput() const
+{
+	return m_session && m_session->nativePair && m_session->inputView && m_session->flow.FrameTarget();
+}
+
 Tex2D_t* CDlssSR::Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame, ID3D11ShaderResourceView* cleanSource,
-	const DepthPhase* phase, bool knownCut)
+	const DepthPhase* phase, bool knownCut, ID3D11ShaderResourceView* nativeInput)
 {
 	std::unique_lock lock(NgxD3D11Lock, std::defer_lock);
 	if (m_session->background) {
@@ -1220,7 +1234,7 @@ Tex2D_t* CDlssSR::Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, 
     if (knownCut) m_session->validOutput = false;
 	const bool trace = !m_session->validOutput && mfg::SourceCadenceTrace().Enabled();
 	const auto start = trace ? GetPreciseTick() : 0;
-	const bool evaluated = m_session->Evaluate(pts, frameTimeMs, depthSource, sourceFrame, cleanSource, phase, lock);
+	const bool evaluated = m_session->Evaluate(pts, frameTimeMs, depthSource, sourceFrame, cleanSource, phase, nativeInput, lock);
 	if (trace) {
 		const auto now = GetPreciseTick();
 		mfg::SourceCadenceTrace().Record("sr_first_output", now, pts, -1, 0, 0, 0, 0, 0, false, 0,

@@ -93,7 +93,13 @@ Tex2D_t* CDX11VideoProcessor::EvaluateDlssSR(const Tex2D_t& source, Tex2D_t& inp
     // Submit before the FP16 draw; wait only after that draw (or within the
     // color stage if it needs the map earlier). No wait on generated SR.
     const bool toneDrawn=sourceTone && PrepareSourceTone(source,sourceRect,timestamp,input.pTexture.p)==input.pTexture.p;
-	if (!toneDrawn && FAILED(TextureCopyRect(source, input.pTexture, sourceRect, sourceRect, m_pPS_Simple, nullptr, 0, false))) {
+	// Defer only the unmodified full FP16 copy. Tone and overlays must finish
+	// before luma extraction, and other formats require FP16 rounding first.
+	const bool paired = !toneDrawn && !DepthOverlayEnabled() && sourceRect == native &&
+		source.desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT && source.pShaderResource &&
+		source.desc.Width == input.desc.Width && source.desc.Height == input.desc.Height &&
+		source.pTexture != input.pTexture && m_dlssSR.CanPairNativeInput();
+	if (!toneDrawn && !paired && FAILED(TextureCopyRect(source, input.pTexture, sourceRect, sourceRect, m_pPS_Simple, nullptr, 0, false))) {
 		m_dlssSRInputStatus = L"source conversion failed";
 		m_dlssSR.ResetHistory();
 		return nullptr;
@@ -119,7 +125,7 @@ Tex2D_t* CDX11VideoProcessor::EvaluateDlssSR(const Tex2D_t& source, Tex2D_t& inp
         } while (!m_postSrCuts.empty() && m_postSrCuts.front() <= timestamp);
     }
 	auto* output = m_dlssSR.Evaluate(timestamp, frameTimeMs, UsesDepthSr() ? &m_depth : nullptr,
-		sourceFrame, cleanSource, phase, knownCut);
+		sourceFrame, cleanSource, phase, knownCut, paired ? source.pShaderResource.p : nullptr);
     // A failed evaluation leaves normal raw fallback in charge. Only a
     // returned SR output carries the upstream decision into MFG/Presenter.
     if(sourceFrame) tone.sourceToneBeforeUpscale=output && sourceTone;

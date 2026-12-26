@@ -49,7 +49,8 @@
 	// Video Enhancement uses these asynchronous readback slots. Map(DO_NOT_WAIT)
 	// never stalls the presenter. Resources are owned by the renderer thread.
 	struct SvdLutTemporalCapture {
-		Tex2D_t staging;
+		Tex2D_t staging, retained, compact;
+		bool sparse = false, recovering = false;
 		REFERENCE_TIME pts = INVALID_TIME;
 		uint64_t fence = 0;
 		bool pending = false;
@@ -113,7 +114,7 @@
 		uint64_t completed = 0; // also used by optional-capture admission
 		bool attempted = false, failed = false, active = false;
         REFERENCE_TIME activationPts = INVALID_TIME; // VE-08: first successfully presented grade
-		Tex2D_t thumbnail, picture;
+		Tex2D_t thumbnail, picture, evidence;
 		CComPtr<ID3D11SamplerState> sampler;
 		CComPtr<ID3D11Buffer> constants;
         CComPtr<ID3D11PixelShader> b2LuminanceShader;

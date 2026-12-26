@@ -45,13 +45,10 @@ void CDX11VideoProcessor::StageCadenceSample(IMediaSample* sample, REFERENCE_TIM
         if (FAILED(decoded->GetD3D11Texture(0, &texture, &slice)) || !texture) return;
         // The newest sketch may be needed by the very next decision. Put it
         // ahead of the full comparison and include it in the same GPU flush.
-        const bool sketch = entry.readback.Submit(m_pDevice, m_pDeviceContext, texture, slice, r);
-        entry.differenceTicket = m_mfgDecodedDifference.Stage(m_pDevice, m_pDeviceContext, texture, slice, r, pts, epoch);
-        if (!sketch) {
-            // A failed sketch submission must not expose its old staging data.
-            entry.readback = {};
-            if (!entry.differenceTicket) return;
-        }
+        entry.differenceTicket = m_mfgDecodedDifference.Stage(m_pDevice, m_pDeviceContext,
+            texture, slice, r, pts, epoch, &entry.readback);
+        if (!entry.differenceTicket && !entry.readback.Submit(m_pDevice, m_pDeviceContext, texture, slice, r))
+            return;
     }
     entry.pts = pts;
 }

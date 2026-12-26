@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
 #include "DecodedFrameDifference.h"
+#include "CadenceReadback.h"
 #include "Nv12DifferenceAvx2.h"
 #include "Utils/CPUInfo.h"
 #include "Times.h"
@@ -34,6 +35,25 @@ RWStructuredBuffer<uint> result : register(u1);
 StructuredBuffer<uint2> tilesRead : register(t4);
 cbuffer Visible : register(b0) { uint2 origin; uint2 extent; }
 
+#ifndef RGB_INPUT
+RWStructuredBuffer<uint> sketchOut : register(u2);
+// One little-endian word holds four consecutive LumaSketch samples.
+[numthreads(8,8,1)]
+void Sketch(uint3 id : SV_DispatchThreadID) {
+    uint y = origin.y + ((2*id.y+1)*(extent.y/2)/64)*2;
+    uint word = 0;
+    [unroll] for (uint i=0; i<4; ++i) {
+        uint x = origin.x + (2*(id.x*4+i)+1)*(extent.x-8)/256;
+        uint sum = 8;
+        [unroll] for (uint k=0; k<8; ++k) {
+            sum += (uint)round(255*currentY.Load(int3(x+k,y,0)));
+            sum += (uint)round(255*currentY.Load(int3(x+k,y+1,0)));
+        }
+        word |= (sum >> 4) << (8*i);
+    }
+    sketchOut[id.y*32+id.x] = word;
+}
+#endif
 groupshared uint4 measures[64];
 groupshared uint2 windowMax[64];
 
@@ -319,6 +339,18 @@ bool DecodedFrameDifference::Initialize(ID3D11Device1* device, const D3D11_TEXTU
         return false;
     }
 
+    if (source.Format == DXGI_FORMAT_NV12 && compile("Sketch", sketch_.GetAddressOf())) {
+        D3D11_BUFFER_DESC pack{};
+        pack.ByteWidth = 4096;
+        pack.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+        pack.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+        pack.StructureByteStride = sizeof(UINT);
+        D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+        uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+        uav.Buffer.NumElements = 1024;
+        if (SUCCEEDED(device->CreateBuffer(&pack, nullptr, &sketchBuffer_)))
+            device->CreateUnorderedAccessView(sketchBuffer_.Get(), &uav, &sketchView_);
+    }
     if (!AllocatePicture(previous_) || !AllocatePicture(current_) || !AllocateComparison(active_)) return false;
     D3D11_BUFFER_DESC buffer{};
     buffer.ByteWidth = 4 * sizeof(UINT);
@@ -470,7 +502,7 @@ bool DecodedFrameDifference::CouldSkip(ID3D11DeviceContext1* context, Comparison
 }
 
 uint64_t DecodedFrameDifference::Stage(ID3D11Device1* device, ID3D11DeviceContext1* context,
-    ID3D11Texture2D* source, UINT slice, const RECT& visible, int64_t pts, uint64_t epoch)
+    ID3D11Texture2D* source, UINT slice, const RECT& visible, int64_t pts, uint64_t epoch, CadenceReadback* sketch)
 {
     // The normal decoder path establishes the device and processing extent.
     // Never reinitialize that path from a speculative (possibly padded) surface.
@@ -493,6 +525,28 @@ uint64_t DecodedFrameDifference::Stage(ID3D11Device1* device, ID3D11DeviceContex
     if (!c.texture && !AllocatePicture(c)) return 0;
     const D3D11_BOX box{0, 0, 0, w, h, 1};
     context->CopySubresourceRegion(c.texture.Get(), 0, 0, 0, 0, source, slice, &box);
+    if (sketch) {
+        bool packed = false;
+        if (sketchView_ && visible.right-visible.left >= 8 && visible.bottom-visible.top >= 64) {
+            const UINT rect[] = {UINT(visible.left), UINT(visible.top),
+                UINT(visible.right-visible.left), UINT(visible.bottom-visible.top)};
+            ComPtr<ID3DDeviceContextState> saved;
+            context->SwapDeviceContextState(state_.Get(), &saved);
+            context->UpdateSubresource(area_.Get(), 0, nullptr, rect, 0, 0);
+            context->CSSetConstantBuffers(0, 1, area_.GetAddressOf());
+            context->CSSetShaderResources(2, 1, c.luma.GetAddressOf());
+            context->CSSetUnorderedAccessViews(2, 1, sketchView_.GetAddressOf(), nullptr);
+            context->CSSetShader(sketch_.Get(), nullptr, 0);
+            context->Dispatch(4, 4, 1);
+            ID3D11UnorderedAccessView* none = nullptr;
+            ID3D11ShaderResourceView* empty = nullptr;
+            context->CSSetUnorderedAccessViews(2, 1, &none, nullptr);
+            context->CSSetShaderResources(2, 1, &empty);
+            context->SwapDeviceContextState(saved.Get(), nullptr);
+            packed = sketch->Pack(device, context, sketchBuffer_.Get());
+        }
+        if (!packed && !sketch->Submit(device, context, source, slice, visible)) *sketch = {};
+    }
     c.pts = pts;
     c.visible = visible;
     c.ticket = ++ticket_;
@@ -580,11 +634,22 @@ void DecodedFrameDifference::Submit(ID3D11Device1* device, ID3D11DeviceContext1*
     if (!ready_) return;
 
     pendingPts_ = pts;
+    // Stage and Submit share the immediate context. Transfer the backing
+    // texture and both plane views together, never alias a live anchor.
+    auto& staged = staging_[ticket % staging_.size()];
+    const bool reuse = ticket && ticket <= ticket_ && ticket_ - ticket >= 2 &&
+        format_ == DXGI_FORMAT_NV12 && staged.ticket == ticket && staged.pts == pts &&
+        EqualRect(&staged.visible, &visible);
+    if (reuse) {
+        std::swap(current_, staged);
+        staged.ticket = 0;
+    } else {
+        context->CopySubresourceRegion(current_.texture.Get(), 0, 0, 0, 0, source, slice, nullptr);
+    }
     current_.pts = pts;
     current_.ticket = ticket;
     nonBlocking_ = ticket != 0;
     current_.visible = visible;
-    context->CopySubresourceRegion(current_.texture.Get(), 0, 0, 0, 0, source, slice, nullptr);
     if (gpuAnchor_ && ContinuousSample(previousPts_, pts)) {
         pixels_ = uint64_t(visible.right - visible.left) * (visible.bottom - visible.top);
         if (Adopt(ticket, retainedPts)) {

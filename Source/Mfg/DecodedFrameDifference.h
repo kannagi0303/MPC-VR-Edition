@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace mfg {
+class CadenceReadback;
 
 enum class FrameDifference { Unknown, Different, Duplicate, Cut, LowMotion };
 
@@ -69,6 +70,9 @@ private:
     ComPtr<ID3D11Device1> device_;
     ComPtr<ID3DDeviceContextState> state_;
     ComPtr<ID3D11ComputeShader> compare_, reduce_;
+    ComPtr<ID3D11ComputeShader> sketch_;
+    ComPtr<ID3D11Buffer> sketchBuffer_;
+    ComPtr<ID3D11UnorderedAccessView> sketchView_;
     ComPtr<ID3D11Buffer> area_, result_;
     ComPtr<ID3D11UnorderedAccessView> resultView_;
     ComPtr<ID3D11DeviceContext4> fenceContext_;
@@ -77,9 +81,9 @@ private:
     unsigned consecutiveBusy_ = 0;
     Picture previous_, current_;
     Comparison active_;
-    // Two prior raw pictures suffice for both A->B and speculative A->C.
-    // The actual retained anchor remains independent of the producer ring.
-    std::array<Picture, 3> staging_{};
+    // Keep the last two for A->B / A->C. Older slots can transfer ownership
+    // to Submit. Allow four future frames plus one staged before queue admission.
+    std::array<Picture, 6> staging_{};
     std::array<Preview, PreviewCount> previews_{};
     uint64_t ticket_ = 0, epoch_ = 0;
     bool nonBlocking_ = false;
@@ -109,7 +113,7 @@ public:
     unsigned PreviewSpan() const { return previewSpan_; }
     void ClearPreview();
     uint64_t Stage(ID3D11Device1* device, ID3D11DeviceContext1* context, ID3D11Texture2D* source,
-                   UINT slice, const RECT& visible, int64_t pts, uint64_t epoch);
+                   UINT slice, const RECT& visible, int64_t pts, uint64_t epoch, CadenceReadback* sketch = nullptr);
     void Reset() {
         ClearPreview();
         previewSpan_ = 0;

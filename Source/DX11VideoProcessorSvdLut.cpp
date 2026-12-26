@@ -69,7 +69,7 @@ const std::shared_ptr<PerceptualBytecode>& StandalonePerceptualBytecode()
 // [FA-02 | 2026-11-25 14:36 +08:00] Fixed CPU bytecode is process-owned,
 // not tied to a model or video. Never capture a device/context in this job.
 struct GradeBytecode {
-    CComPtr<ID3DBlob> thumbnail, fused, luma, chroma;
+    CComPtr<ID3DBlob> thumbnail, fused, luma, chroma, evidence;
     std::atomic_bool ready{false};
 };
 const std::shared_ptr<GradeBytecode>& CachedGradeBytecode()
@@ -84,6 +84,7 @@ const std::shared_ptr<GradeBytecode>& CachedGradeBytecode()
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 const D3D_SHADER_MACRO b[] = {{"P1_RAW_B", "1"}, {nullptr, nullptr}};
                 try {
+                    CompileShader(SvdLutEvidenceShader, nullptr, "ps_5_0", &result->evidence);
                     CompileShader(SvdLutThumbnailShader, nullptr, "ps_5_0", &result->thumbnail);
                     CompileSvdLutOutputShader(PerceptualColorShader, b, &result->fused);
                     CompileSvdLutOutputShader(SvdLutB2MemoryShader, nullptr, &result->chroma);
@@ -122,6 +123,7 @@ void svdlut::PrepareVideoEnhancementShaders(ID3D11Device* device, VideoEnhanceme
             if (code && !cancelled.load(std::memory_order_acquire))
                 device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, output.GetAddressOf());
         };
+        create(shaders.evidence, cached->evidence);
         create(shaders.thumbnail, cached->thumbnail);
         create(shaders.fused, cached->fused);
         create(shaders.chroma, cached->chroma);
@@ -138,6 +140,7 @@ void svdlut::PrepareVideoEnhancementShaders(ID3D11Device* device, VideoEnhanceme
         if (SUCCEEDED(hr) && !cancelled.load(std::memory_order_acquire)) device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(),
             nullptr, output.GetAddressOf());
     };
+    prepare(shaders.evidence, SvdLutEvidenceShader, nullptr, false);
     prepare(shaders.thumbnail, SvdLutThumbnailShader, nullptr, false);
     prepare(shaders.fused, PerceptualColorShader, b, true);
     prepare(shaders.chroma, SvdLutB2MemoryShader, nullptr, true);
@@ -562,9 +565,9 @@ HRESULT CDX11VideoProcessor::ApplyPerceptual(const Tex2D_t& source, ID3D11Textur
     if (scene) {
         if (allowDepth && scene->depth) {
             confidence = 0.50f;
-            depth = scene->depth;
+            depth = scene->depth->view;
             rotated = scene->rotated ? 1.f : 0.f;
-            farMask = scene->farMask;
+            if (scene->farMask) farMask = scene->farMask->view;
         }
     } else if (allowDepth && pts >= 0 && (UsesDepthSr() || UsesDepthMfg()) &&
         visible == area && offset == CPoint(0, 0) && (exact || producerScale)) {

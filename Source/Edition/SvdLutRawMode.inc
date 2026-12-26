@@ -11,6 +11,8 @@ void CDX11VideoProcessor::ReleaseSvdLutRawTest(bool fast)
         capture.pending = false;
         capture.input.reset();
         capture.staging.Release();
+        capture.retained.Release();
+        capture.compact.Release();
     }
     b.inFlight = false;
     b.inFlightPts = INVALID_TIME;
@@ -46,6 +48,7 @@ void CDX11VideoProcessor::ReleaseSvdLutRawTest(bool fast)
     b.completed = 0;
     b.attempted = b.failed = b.active = false;
     b.thumbnail.Release();
+    b.evidence.Release();
     b.picture.Release();
     b.sampler.Release();
     b.constants.Release();
@@ -216,7 +219,8 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
     for (auto& capture : b.captures) {
         if (!capture.pending) continue;
         D3D11_MAPPED_SUBRESOURCE map{};
-        const HRESULT hr = m_pDeviceContext->Map(capture.staging.pTexture, 0,
+        auto& readback = capture.sparse ? capture.compact : capture.staging;
+        const HRESULT hr = m_pDeviceContext->Map(readback.pTexture, 0,
             D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map);
         if (hr == DXGI_ERROR_WAS_STILL_DRAWING) continue;
         capture.pending = false;
@@ -229,6 +233,29 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
         const auto frame = std::find_if(b.frames.begin(), b.frames.end(), [&](const auto& f) {
             return f.pts == capture.pts && f.fence == capture.fence;
         });
+        if (capture.sparse) {
+            const auto* data = static_cast<const uint8_t*>(map.pData);
+            if (frame != b.frames.end()) {
+                frame->signature = svdlut::input::ReadSignatureWith([&](unsigned x, unsigned y, unsigned c) {
+                    return svdlut::input::Code(data, map.RowPitch, x/4, y/4, c);
+                });
+                frame->b2Samples = svdlut::b2::refined::ReadSamplesWith([&](unsigned x, unsigned y, unsigned c) {
+                    const unsigned i = (y/16 * 16 + x/16)*2 + (x%16 == 12);
+                    return svdlut::input::Code(data, map.RowPitch, i%64, 64+i/64, c);
+                });
+                frame->signatureReady = frame->b2SamplesReady = true;
+            }
+            m_pDeviceContext->Unmap(readback.pTexture, 0);
+            capture.sparse = false;
+            if (frame != b.frames.end() && SceneNeedsLut(capture.pts, frame->signature)) {
+                // An unexpected cut needs the exact retained original. Never block Map.
+                m_pDeviceContext->CopyResource(capture.staging.pTexture, capture.retained.pTexture);
+                capture.pending = capture.recovering = true;
+            } else {
+                capture.pts = INVALID_TIME;
+            }
+            continue;
+        }
         bool evidenceOnly = false;
         if (frame != b.frames.end()) {
             const auto* pixels = static_cast<const uint8_t*>(map.pData);
@@ -288,6 +315,8 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
         if (!oldest || capture.pts < oldest->pts) oldest = &capture;
     }
     if (!oldest) return;
+    for (const auto& capture : b.captures)
+        if (capture.pending && capture.recovering && capture.pts < oldest->pts) return;
     if (b.activationPts == INVALID_TIME && !VideoEnhancementMayStart(oldest->fence != 0)) return;
     const auto frame = std::find_if(b.frames.begin(), b.frames.end(), [&](const auto& f) {
         return f.pts == oldest->pts && f.fence == oldest->fence;
@@ -363,10 +392,30 @@ CDX11VideoProcessor::SvdLutRawFrame* CDX11VideoProcessor::QueueSvdLutTemporalFra
     if (FAILED(slot->staging.CheckCreate(m_pDevice, ThumbFormat,
             ThumbSize, ThumbSize, Tex2D_StagingRead))) { ++b.skippedCapture; return nullptr; }
     m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
-    const HRESULT hr = RenderSvdLutThumbnail(source, b.thumbnail.pTexture, sample);
+    // Only speculate in a locked scene. Keep a complete thumbnail per pending
+    // slot until the new signature confirms that this is still the same shot.
+    const auto& s = m_sceneAnalysis;
+    const auto* shaders = b.model.PreparedShaders();
+    const bool compact = !fence && s.current && s.current->samples.Locked() &&
+        !SceneNeedsLut(pts, s.previous) && shaders && shaders->evidence &&
+        SUCCEEDED(b.evidence.CheckCreate(m_pDevice, ThumbFormat, 64, 72, Tex2D_DefaultShaderRTarget)) &&
+        SUCCEEDED(slot->compact.CheckCreate(m_pDevice, ThumbFormat, 64, 72, Tex2D_StagingRead)) &&
+        SUCCEEDED(slot->retained.CheckCreate(m_pDevice, ThumbFormat, ThumbSize, ThumbSize, Tex2D_DefaultShaderRTarget));
+    auto& thumbnail = compact ? slot->retained : b.thumbnail;
+    const HRESULT hr = RenderSvdLutThumbnail(source, thumbnail.pTexture, sample);
     m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
     if (FAILED(hr)) { ++b.skippedCapture; return nullptr; }
-    m_pDeviceContext->CopyResource(slot->staging.pTexture, b.thumbnail.pTexture);
+    slot->recovering = false;
+    slot->sparse = compact && SUCCEEDED(TextureCopyRect(thumbnail, b.evidence.pTexture,
+        CRect(0,0,ThumbSize,ThumbSize), CRect(0,0,64,72), shaders->evidence.Get(), nullptr, 0, false));
+    if (slot->sparse) {
+        m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
+        ID3D11ShaderResourceView* empty = nullptr;
+        m_pDeviceContext->PSSetShaderResources(0, 1, &empty);
+        m_pDeviceContext->CopyResource(slot->compact.pTexture, b.evidence.pTexture);
+    } else {
+        m_pDeviceContext->CopyResource(slot->staging.pTexture, thumbnail.pTexture);
+    }
     slot->pts = pts;
     slot->fence = fence;
     slot->input.reset();

@@ -4,8 +4,8 @@
 void CDX11VideoProcessor::CaptureSceneDepth(SceneFrame& frame, const Tex2D_t& source,
     const CRect& visible, REFERENCE_TIME pts)
 {
-    frame.depth.Release();
-    frame.farMask.Release();
+    frame.depth.reset();
+    frame.farMask.reset();
     if (pts < 0 || (!UsesDepthSr() && !UsesDepthMfg()) || !PerceptualEnabled() ||
         visible != CRect(0, 0, source.desc.Width, source.desc.Height) || CanProjectJvr()) return;
     const auto size = ProcessingSourceRect(false).Size();
@@ -17,7 +17,7 @@ void CDX11VideoProcessor::CaptureSceneDepth(SceneFrame& frame, const Tex2D_t& so
         ResetFarDimmingField();
         return;
     }
-    const auto snapshot = [&](ID3D11ShaderResourceView* input, CComPtr<ID3D11ShaderResourceView>& output) {
+    const auto snapshot = [&](ID3D11ShaderResourceView* input, std::shared_ptr<SceneSnapshot>& output) {
         CComPtr<ID3D11Resource> resource;
         input->GetResource(&resource);
         CComQIPtr<ID3D11Texture2D> texture(resource);
@@ -27,10 +27,26 @@ void CDX11VideoProcessor::CaptureSceneDepth(SceneFrame& frame, const Tex2D_t& so
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         desc.CPUAccessFlags = desc.MiscFlags = 0;
-        CComPtr<ID3D11Texture2D> copy;
-        if (FAILED(m_pDevice->CreateTexture2D(&desc, nullptr, &copy)) ||
-            FAILED(m_pDevice->CreateShaderResourceView(copy, nullptr, &output))) return;
-        m_pDeviceContext->CopyResource(copy, texture);
+        auto& pool = m_sceneAnalysis.snapshots;
+        for (auto& slot : pool) {
+            if (slot.use_count() == 1 && slot->desc.Format == desc.Format &&
+                slot->desc.Width == desc.Width && slot->desc.Height == desc.Height &&
+                slot->desc.ArraySize == desc.ArraySize && slot->desc.MipLevels == desc.MipLevels &&
+                slot->desc.SampleDesc.Count == desc.SampleDesc.Count &&
+                slot->desc.SampleDesc.Quality == desc.SampleDesc.Quality) {
+                output = slot;
+                break;
+            }
+        }
+        if (!output) {
+            auto fresh = std::make_shared<SceneSnapshot>();
+            fresh->desc = desc;
+            if (FAILED(m_pDevice->CreateTexture2D(&desc, nullptr, &fresh->texture)) ||
+                FAILED(m_pDevice->CreateShaderResourceView(fresh->texture, nullptr, &fresh->view))) return;
+            if (pool.size() < 128) pool.push_back(fresh);
+            output = std::move(fresh);
+        }
+        m_pDeviceContext->CopyResource(output->texture, texture);
     };
     snapshot(estimate.view, frame.depth);
     if (!frame.depth) return;

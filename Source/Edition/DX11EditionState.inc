@@ -200,9 +200,14 @@
         edition::SceneLut samples;
         edition::adaptive_tone::Shot learner;
     };
+    struct SceneSnapshot {
+        CComPtr<ID3D11Texture2D> texture;
+        CComPtr<ID3D11ShaderResourceView> view;
+        D3D11_TEXTURE2D_DESC desc{};
+    };
     struct SceneFrame {
         REFERENCE_TIME pts = -1;
-        CComPtr<ID3D11ShaderResourceView> depth, farMask;
+        std::shared_ptr<SceneSnapshot> depth, farMask;
         bool rotated = false;
         std::shared_ptr<SceneGrade> grade;
     };
@@ -214,6 +219,8 @@
             std::optional<Observation> observation;
             bool wantsLut = false;
         };
+        // Pool ownership alone means no queued original or generated frame is using it.
+        std::vector<std::shared_ptr<SceneSnapshot>> snapshots;
         std::deque<Probe> pending;
         std::optional<std::pair<REFERENCE_TIME, Observation>> observed;
         bool staging = false;
