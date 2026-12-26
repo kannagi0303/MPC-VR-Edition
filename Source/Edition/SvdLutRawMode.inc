@@ -212,6 +212,7 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
     // then alternated between an ungraded frame and a graded one. Always
     // harvest ready ORIGINAL thumbnails first (DO_NOT_WAIT), with no extra
     // inference or full-resolution passes.
+    const bool canSelect = !b.inFlight && b.model.ReadyForInput();
     for (auto& capture : b.captures) {
         if (!capture.pending) continue;
         D3D11_MAPPED_SUBRESOURCE map{};
@@ -228,19 +229,28 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
         const auto frame = std::find_if(b.frames.begin(), b.frames.end(), [&](const auto& f) {
             return f.pts == capture.pts && f.fence == capture.fence;
         });
+        bool evidenceOnly = false;
         if (frame != b.frames.end()) {
             const auto* pixels = static_cast<const uint8_t*>(map.pData);
-            capture.input = ReadSvdLutImage(pixels, map.RowPitch);
-            if (capture.input) {
+            // Decide inside the existing Map only when this poll can select
+            // candidates. A busy worker may see a different shot at selection
+            // time, so retain the full CPU input for every deferred candidate.
+            const bool checkShot = canSelect && !capture.fence && m_sceneAnalysis.staging;
+            if (checkShot) {
+                frame->signature = ReadSignature(pixels, map.RowPitch);
+                evidenceOnly = !SceneNeedsLut(capture.pts, frame->signature);
+            }
+            if (!evidenceOnly) capture.input = ReadSvdLutImage(pixels, map.RowPitch);
+            if (checkShot || !capture.input) {
+                // Preserve sparse evidence even if model input allocation failed.
+                if (!checkShot) frame->signature = ReadSignature(pixels, map.RowPitch);
+                frame->b2Samples = svdlut::b2::refined::ReadSamples(pixels, map.RowPitch);
+            } else {
                 const auto read = [&](unsigned x, unsigned y, unsigned c) {
                     return svdlut::input::PlanarCode(*capture.input, x, y, c);
                 };
                 frame->signature = svdlut::input::ReadSignatureWith(read);
                 frame->b2Samples = svdlut::b2::refined::ReadSamplesWith(read);
-            } else {
-                // Keep the existing evidence even if the model input allocation fails.
-                frame->signature = ReadSignature(pixels, map.RowPitch);
-                frame->b2Samples = svdlut::b2::refined::ReadSamples(pixels, map.RowPitch);
             }
             frame->signatureReady = true;
             frame->b2SamplesReady = true;
@@ -249,11 +259,11 @@ void CDX11VideoProcessor::PollSvdLutTemporalQueue()
         if (frame == b.frames.end() || !capture.input) {
             capture.input.reset();
             capture.pts = INVALID_TIME;
-            ++b.skippedCapture;
+            if (!evidenceOnly) ++b.skippedCapture;
         }
     }
 
-    if (b.inFlight || !b.model.ReadyForInput()) return;
+    if (!canSelect && (b.inFlight || !b.model.ReadyForInput())) return;
     // Submit the oldest ready ORIGINAL thumbnail. Up to three CPU thumbnails
     // can wait while the one worker is busy; never dispatch a generated frame.
     SvdLutTemporalCapture* oldest = nullptr;

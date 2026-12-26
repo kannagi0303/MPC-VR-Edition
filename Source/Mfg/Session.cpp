@@ -147,6 +147,28 @@ struct Session::Impl {
         uint64_t serial=0;
         GpuBankTimeline timeline;
         unsigned generatedCount=0;
+        // Interpolation can be deferred until the next pair or presentation.
+        // Store the actual shader phases with this pair, never with the session.
+        std::array<float,MaxGenerated> flowPhases{};
+        void SetFlowPhases(std::span<const float> requested) {
+            flowPhases.fill(0.f);
+            if (requested.empty() || requested.size() != generatedCount) return;
+            std::array<float,MaxGenerated> quantized{};
+            unsigned previousTick = 0;
+            for (unsigned i = 0; i < generatedCount; ++i) {
+                const float phase = requested[i];
+                if (!(phase > 0.f && phase < 1.f)) return;
+                const unsigned tick = unsigned(phase * 256.f + .5f);
+                if (tick <= previousTick || tick >= 256) return;
+                quantized[i] = float(tick) / 256.f;
+                previousTick = tick;
+            }
+            flowPhases = quantized;
+        }
+        float Phase(unsigned index) const {
+            return flowPhases[index] > 0.f ? flowPhases[index]
+                : float(index + 1) / float(generatedCount + 1);
+        }
         RECT motionPicture{};
         int64_t motionPrevious = -1, motionCurrent = -1;
         uint64_t depthGeneration = 0;
@@ -162,6 +184,7 @@ struct Session::Impl {
     // snapshot can be replayed to prime NGX without rendering a new original.
     unsigned long long backbufferFrameId = 0;
     int64_t fallbackPts = -1;
+    FrameGeometry fallbackGeometry{};
     void BeginOriginal(ID3D11Texture2D* image, int64_t pts) {
         const bool replay = fallbackOriginal && fallbackPts == pts && image == fallbackOriginal->texture.Get();
         if (!replay) ++backbufferFrameId;
@@ -440,7 +463,7 @@ struct Session::Impl {
         for (unsigned i = 0; i < bank.generatedCount; ++i) {
             const FlowInput input{&bank.flowField, bank.flowPrevious->view.Get(),
                 bank.original->view.Get(), bank.activePicture.view.Get(),
-                float(i+1)/float(bank.generatedCount+1)};
+                bank.Phase(i)};
             interpolator.Interpolate(context.Get(),input,bank.generated[i].interpolated,
                                      extra ? flowHistory.vectors.read.Get() : nullptr,
                                      extra ? future->vectors.read.Get() : nullptr);
@@ -706,6 +729,7 @@ struct Session::Impl {
             // are ordered with their draws by the immediate context.
             bank.valid = hasFlow && !resetPicture && lastOriginal != nullptr;
             bank.generatedCount = bank.valid ? multiplier-1 : 0;
+            bank.SetFlowPhases(geometry ? geometry->flowPhases : std::span<const float>{});
             bank.multiplierRetry = false;
         } else {
             accepted = EvaluateMfg(bank,hasFlow,reset || inputsChanged);
@@ -908,6 +932,7 @@ void Session::ResetHistory() {
     if(failed_){Reset();return;}
     if (impl_) {
         impl_->previous = -1;
+        impl_->fallbackPts = -1;
         impl_->previousDepthGeneration.reset();
         impl_->lastOriginal.reset();
         impl_->flowLookaheadUntil = 0;
@@ -996,12 +1021,30 @@ FlowMotion Session::TakeFlowMotion(int64_t pts) {
     return impl_ ? impl_->motionCheck.Take(impl_->context.Get(), pts) : FlowMotion::Unknown;
 }
 
-bool Session::CaptureOriginal(ID3D11Texture2D* image,int64_t timestamp,Batch& batch,const DepthInput* depth) {
+bool Session::CanReplayOriginal(ID3D11Device1* device, ID3D11Texture2D* next, const OriginalSnapshot& original,
+    int64_t pts, const FrameGeometry& geometry) const {
+    if (!impl_ || failed_ || !next || pts < 0 || impl_->fallbackPts != pts ||
+        impl_->fallbackOriginal.get() != &original) return false;
+    D3D11_TEXTURE2D_DESC desc{};
+    next->GetDesc(&desc);
+    const auto& saved = impl_->fallbackGeometry;
+    return impl_->Matches(device, desc) && EqualRect(&saved.picture, &geometry.picture) &&
+        EqualRect(&saved.crop, &geometry.crop) && EqualRect(&saved.present, &geometry.present) &&
+        saved.colorBuffersHDR == geometry.colorBuffersHDR;
+}
+
+bool Session::CaptureOriginal(ID3D11Texture2D* image,int64_t timestamp,Batch& batch,const DepthInput* depth,
+    const FrameGeometry& geometry) {
     if(failed_ || !impl_ || !image) return false;
     D3D11_TEXTURE2D_DESC desc{};image->GetDesc(&desc);
     if(impl_->sourceW!=desc.Width || impl_->sourceH!=desc.Height || impl_->format!=desc.Format)
         return false;
-    try {return impl_->CaptureOnly(image,timestamp,batch,depth);}
+    try {
+        impl_->fallbackGeometry = geometry;
+        impl_->fallbackGeometry.differences = nullptr;
+        impl_->fallbackGeometry.flowPhases = {};
+        return impl_->CaptureOnly(image,timestamp,batch,depth);
+    }
     catch(const std::exception& e) {
         const std::string what=e.what();status_=std::wstring(what.begin(),what.end());
         failed_=true;return false;
@@ -1059,7 +1102,7 @@ FrameSurface Session::Frame(uint64_t serial,unsigned index,int64_t current) cons
             if (bank.phaseEligible) {
                 surface.depthPhase = {bank.motion.srv.Get(), bank.activePicture.view.Get(),
                     bank.motionPrevious, bank.motionCurrent, bank.depthGeneration,
-                    float(index + 1) / float(bank.generatedCount + 1)};
+                    bank.Phase(index)};
             }
             return surface;
         }

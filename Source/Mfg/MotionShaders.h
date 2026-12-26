@@ -17,6 +17,9 @@ float4 Copy(float4 p:SV_POSITION):SV_TARGET {
     int2 origin=int2(floor(at));float2 t=frac(at);
     int2 maximum=int2(inputSize)-1;
     int2 p00=clamp(origin,int2(0,0),maximum);
+    // Keep the original bilinear weights even for large native surfaces
+    // where float coordinate arithmetic can leave a fractional pixel.
+    [branch] if (all(t == 0.0)) return Frame.Load(int3(p00,0));
     int2 p10=clamp(origin+int2(1,0),int2(0,0),maximum);
     int2 p01=clamp(origin+int2(0,1),int2(0,0),maximum);
     int2 p11=clamp(origin+int2(1,1),int2(0,0),maximum);

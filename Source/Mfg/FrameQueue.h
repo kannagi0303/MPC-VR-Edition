@@ -31,6 +31,8 @@ struct QueuedFrame {
     int64_t interpolationStart=-1;
     int64_t presentationTime=0; // graph time, including the configured video delay
     LegacyPictureRoute legacyRoute{};
+    bool hiddenOriginal = false; // source retained as a fallback for a resampled slot
+    bool replacesPrevious = false; // G is valid only while A still owns its provisional slot
 };
 using GeneratedReady = std::function<bool(uint64_t, unsigned)>;
 struct QueueDrops {

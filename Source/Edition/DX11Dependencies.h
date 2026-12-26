@@ -27,6 +27,8 @@ namespace edition { struct VideoFrame; }
 #include "Mfg/DisplayPreparation.h"
 #include "Mfg/AutoCadence.h"
 #include "Mfg/RepeatFrameTiming.h"
+#include "Mfg/CadenceReadback.h"
+#include "Mfg/MotionTimeline.h"
 #include "Mfg/DecodedFrameDifference.h"
 #include "Mfg/PresentationThread.h"
 

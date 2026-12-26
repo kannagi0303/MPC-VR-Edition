@@ -132,13 +132,14 @@ bool CDX11VideoProcessor::PrefetchDepth(IMediaSample* sample, int64_t pts)
 void CDX11VideoProcessor::AnalyzeEditionDecodedFrame(HRESULT hr, bool comparedCpuNv12)
 {
 	if (!comparedCpuNv12 && !CanProjectJvr() && MfgFrameAnalysisEligible() && SUCCEEDED(hr)) {
+		const auto ticket = m_completingSample && m_completedTarget ? m_completedTarget->differenceTicket : 0;
 		if (m_D3D11VP.IsReady()) {
 			const auto held = m_D3D11VP.HoldFrame();
 			m_mfgDecodedDifference.Submit(m_pDevice, m_pDeviceContext, held.pTexture,
-				held.ArraySlice, m_srcRect, m_rtStart);
+				held.ArraySlice, m_srcRect, m_rtStart, ticket, m_mfgAutoLastPts);
 		} else {
 			m_mfgDecodedDifference.Submit(m_pDevice, m_pDeviceContext, m_TexSrcVideo.pTexture,
-				0, m_srcRect, m_rtStart);
+				0, m_srcRect, m_rtStart, ticket, m_mfgAutoLastPts);
 		}
 	}
 
