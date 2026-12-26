@@ -26,6 +26,7 @@ struct PresentationTiming {
 };
 
 class RepeatFrameTiming {
+    friend class PreviewTiming;
     struct Interval {
         int64_t duration = 0;
         unsigned repeats = 0;

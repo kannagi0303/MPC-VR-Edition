@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -17,10 +18,18 @@ public:
     explicit DecodedFrameLookahead(CMpcVideoRenderer& renderer, unsigned durationMs, bool originalColor = false);
     ~DecodedFrameLookahead();
     using Ticket = mpcvr::edition::PlaybackCancellation::Ticket;
-    bool Push(IMediaSample* sample, int64_t pts, uint64_t bytes, uint64_t epoch, Ticket ticket = {});
+    bool Push(IMediaSample* sample, int64_t pts, uint64_t bytes, uint64_t epoch, Ticket ticket = {},
+              int64_t cadencePeriod = 0);
     bool OriginalColor() const noexcept { return m_originalColor; }
     // Borrow a reference to the actual next original; never wait for one.
     CComPtr<IMediaSample> NextOriginal(uint64_t epoch);
+    static constexpr size_t PreferredFutureCount = 3;
+    static constexpr size_t FutureCount = PreferredFutureCount + 1;
+    using FutureSamples = std::array<CComPtr<IMediaSample>, FutureCount>;
+    // Only the active source worker can expose its own contiguous future.
+    // May be short at startup, under decoder pressure and at EOS.
+    FutureSamples FutureOriginals(uint64_t epoch, int64_t currentPts);
+    int64_t CadenceLead(uint64_t epoch, int64_t currentPts);
     bool Idle();
     void Drain();
     void Cancel();
@@ -35,6 +44,7 @@ private:
         uint64_t epoch;
         bool depthSubmitted = false;
         Ticket ticket;
+        int64_t cadencePeriod = 0;
     };
 
     void Present();
@@ -51,4 +61,8 @@ private:
     uint64_t m_bytes = 0;
     bool m_rendering = false;
     bool m_stopping = false;
+    unsigned m_draining = 0;
+    int64_t m_activePts = -1;
+    int64_t m_activePeriod = 0;
+    Ticket m_activeTicket;
 };

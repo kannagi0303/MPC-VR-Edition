@@ -123,6 +123,7 @@
     <ClCompile Include="Edition\DX11DepthOverlay.cpp" />
     <ClCompile Include="Edition\DX11SuperResolution.cpp" />
     <ClCompile Include="Edition\DX11DepthPrefetch.cpp" />
+    <ClCompile Include="Edition\DX11CadencePreview.cpp" />
     <ClCompile Include="Edition\SettingsRegistry.cpp" />
     <ClInclude Include="Edition\SettingsRegistry.h" />
     <ClCompile Include="Edition\PropPageExtended.cpp" />
@@ -183,6 +184,12 @@
     <ClCompile Include="Edition\DX11SubtitleCompatibility.cpp" />
     <ClCompile Include="Edition\VideoProcessorStatistics.cpp" />
     <ClInclude Include="Edition\DX11Dependencies.h" />
+    <ClInclude Include="Mfg\CadencePreview.h" />
+    <ClInclude Include="Mfg\MotionPlan.h" />
+    <ClInclude Include="Mfg\MotionOptimizer.h" />
+    <ClInclude Include="Mfg\MotionTimeline.h" />
+    <ClInclude Include="Mfg\Reconstructible.h" />
+    <ClInclude Include="Mfg\CadenceReadback.h" />
     <ClInclude Include="Edition\StatisticsFormat.h" />
     <ClInclude Include="Edition\VisualStatistics.h" />
     <ClInclude Include="Edition\CompletedBufferAudit.h" />

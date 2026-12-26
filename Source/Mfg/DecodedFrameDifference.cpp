@@ -234,7 +234,8 @@ void MeasureUpTo16(const BYTE* previous, const BYTE* current, const BYTE* previo
 }
 
 FrameDifference CompareCpuNv12(const BYTE* previous, const BYTE* current, size_t pitch,
-                              size_t height, const RECT& visible, bool measureLowMotion)
+                              size_t height, const RECT& visible, bool measureLowMotion,
+                              DifferenceSummary& summary)
 {
     const auto* previousChroma = previous + pitch * height;
     const auto* currentChroma = current + pitch * height;
@@ -282,11 +283,17 @@ FrameDifference CompareCpuNv12(const BYTE* previous, const BYTE* current, size_t
                 above = tile;
                 leftTile = tile;
             }
-            if (ClassifyDifference(metrics, pixels, largestTileSum, largestTileOver16, measureLowMotion) == FrameDifference::Different)
-                return FrameDifference::Different;
+            if (ClassifyDifference(metrics, pixels, largestTileSum, largestTileOver16, measureLowMotion) == FrameDifference::Different) {
+                // An isolated strong tile can veto a duplicate before the full
+                // reduction. Stop only when reconstruction is also impossible.
+                const DifferenceSummary partial{pixels, metrics.sum, metrics.over8, metrics.over16,
+                    largestTileSum, largestTileOver16};
+                if (!partial.WithinReconstructionBounds()) return FrameDifference::Different;
+            }
             left = right;
         }
     }
+    summary = {pixels, metrics.sum, metrics.over8, metrics.over16, largestTileSum, largestTileOver16};
     return ClassifyDifference(metrics, pixels, largestTileSum, largestTileOver16, measureLowMotion);
 }
 
@@ -312,32 +319,55 @@ bool DecodedFrameDifference::Initialize(ID3D11Device1* device, const D3D11_TEXTU
         return false;
     }
 
-    D3D11_TEXTURE2D_DESC picture{};
-    picture.Width = source.Width;
-    picture.Height = source.Height;
-    picture.MipLevels = picture.ArraySize = 1;
-    picture.Format = source.Format;
-    picture.SampleDesc.Count = 1;
-    picture.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-    view.Texture2D.MipLevels = 1;
-    for (auto* slot : {&previous_, &current_}) {
-        if (FAILED(device->CreateTexture2D(&picture, nullptr, &slot->texture))) return false;
-        view.Format = rgb ? source.Format : format_ == DXGI_FORMAT_NV12 ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R16_UNORM;
-        if (FAILED(device->CreateShaderResourceView(slot->texture.Get(), &view, &slot->luma))) return false;
-        if (!rgb) {
-            view.Format = format_ == DXGI_FORMAT_NV12 ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R16G16_UNORM;
-            if (FAILED(device->CreateShaderResourceView(slot->texture.Get(), &view, &slot->chroma))) return false;
-        }
-    }
-
+    if (!AllocatePicture(previous_) || !AllocatePicture(current_) || !AllocateComparison(active_)) return false;
     D3D11_BUFFER_DESC buffer{};
     buffer.ByteWidth = 4 * sizeof(UINT);
     buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     if (FAILED(device->CreateBuffer(&buffer, nullptr, &area_))) return false;
 
-    const UINT tileCount = ((source.Width + 7) / 8) * ((source.Height + 7) / 8);
+    D3D11_UNORDERED_ACCESS_VIEW_DESC uav{};
+    uav.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    buffer.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+    buffer.ByteWidth = 6 * sizeof(UINT);
+    buffer.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+    buffer.StructureByteStride = sizeof(UINT);
+    uav.Buffer.NumElements = 6;
+    if (FAILED(device->CreateBuffer(&buffer, nullptr, &result_)) ||
+        FAILED(device->CreateUnorderedAccessView(result_.Get(), &uav, &resultView_))) {
+        return false;
+    }
+    return true;
+}
+
+bool DecodedFrameDifference::AllocatePicture(Picture& target)
+{
+    D3D11_TEXTURE2D_DESC picture{};
+    picture.Width = width_;
+    picture.Height = height_;
+    picture.MipLevels = picture.ArraySize = 1;
+    picture.Format = format_;
+    picture.SampleDesc.Count = 1;
+    picture.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SHADER_RESOURCE_VIEW_DESC view{};
+    view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    view.Texture2D.MipLevels = 1;
+    Picture slot;
+    if (FAILED(device_->CreateTexture2D(&picture, nullptr, &slot.texture))) return false;
+    const bool rgb = IsRgb(format_);
+    view.Format = rgb ? format_ : format_ == DXGI_FORMAT_NV12 ? DXGI_FORMAT_R8_UNORM : DXGI_FORMAT_R16_UNORM;
+    if (FAILED(device_->CreateShaderResourceView(slot.texture.Get(), &view, &slot.luma))) return false;
+    if (!rgb) {
+        view.Format = format_ == DXGI_FORMAT_NV12 ? DXGI_FORMAT_R8G8_UNORM : DXGI_FORMAT_R16G16_UNORM;
+        if (FAILED(device_->CreateShaderResourceView(slot.texture.Get(), &view, &slot.chroma))) return false;
+    }
+    target = std::move(slot);
+    return true;
+}
+
+bool DecodedFrameDifference::AllocateComparison(Comparison& target)
+{
+    D3D11_BUFFER_DESC buffer{};
+    const UINT tileCount = ((width_ + 7) / 8) * ((height_ + 7) / 8);
     buffer.StructureByteStride = 2 * sizeof(UINT);
     buffer.ByteWidth = tileCount * buffer.StructureByteStride;
     buffer.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
@@ -348,30 +378,172 @@ bool DecodedFrameDifference::Initialize(ID3D11Device1* device, const D3D11_TEXTU
     D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
     srv.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
     srv.Buffer.NumElements = tileCount;
-    if (FAILED(device->CreateBuffer(&buffer, nullptr, &tiles_)) ||
-        FAILED(device->CreateUnorderedAccessView(tiles_.Get(), &uav, &tilesWrite_)) ||
-        FAILED(device->CreateShaderResourceView(tiles_.Get(), &srv, &tilesRead_))) {
-        return false;
-    }
-
+    ComPtr<ID3D11Buffer> tiles;
+    Comparison slot;
+    if (FAILED(device_->CreateBuffer(&buffer, nullptr, &tiles)) ||
+        FAILED(device_->CreateUnorderedAccessView(tiles.Get(), &uav, &slot.write)) ||
+        FAILED(device_->CreateShaderResourceView(tiles.Get(), &srv, &slot.read))) return false;
+    buffer = {};
     buffer.ByteWidth = 6 * sizeof(UINT);
-    buffer.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    buffer.StructureByteStride = sizeof(UINT);
-    uav.Buffer.NumElements = 6;
-    if (FAILED(device->CreateBuffer(&buffer, nullptr, &result_)) ||
-        FAILED(device->CreateUnorderedAccessView(result_.Get(), &uav, &resultView_))) {
-        return false;
-    }
     buffer.Usage = D3D11_USAGE_STAGING;
-    buffer.BindFlags = buffer.MiscFlags = buffer.StructureByteStride = 0;
     buffer.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    return SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &readback_));
+    if (FAILED(device_->CreateBuffer(&buffer, nullptr, &slot.readback))) return false;
+    target = std::move(slot);
+    return true;
+}
+
+void DecodedFrameDifference::Dispatch(ID3D11DeviceContext1* context, const Picture& a, const Picture& b,
+                                      Comparison& pair)
+{
+    const auto& visible = b.visible;
+    pair.previous = a.pts;
+    pair.anchor = a.ticket;
+    pair.mapped = false;
+    const UINT rect[] = {UINT(visible.left), UINT(visible.top),
+        UINT(visible.right - visible.left), UINT(visible.bottom - visible.top)};
+    ComPtr<ID3DDeviceContextState> saved;
+    context->SwapDeviceContextState(state_.Get(), &saved);
+    context->UpdateSubresource(area_.Get(), 0, nullptr, rect, 0, 0);
+    const UINT zero[4]{};
+    context->ClearUnorderedAccessViewUint(resultView_.Get(), zero);
+    ID3D11ShaderResourceView* inputs[] = {a.luma.Get(), a.chroma.Get(),
+                                         b.luma.Get(), b.chroma.Get(), nullptr};
+    ID3D11Buffer* area = area_.Get();
+    ID3D11UnorderedAccessView* outputs[] = {pair.write.Get(), nullptr};
+    context->CSSetShader(compare_.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, &area);
+    context->CSSetShaderResources(0, 5, inputs);
+    context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
+    context->Dispatch((rect[2] + 15) / 16, (rect[3] + 15) / 16, 1);
+
+    outputs[0] = nullptr;
+    outputs[1] = resultView_.Get();
+    context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
+    ID3D11ShaderResourceView* tiles = pair.read.Get();
+    context->CSSetShaderResources(4, 1, &tiles);
+    context->CSSetShader(reduce_.Get(), nullptr, 0);
+    context->Dispatch((rect[2] + 63) / 64, (rect[3] + 63) / 64, 1);
+
+    ID3D11ShaderResourceView* empty[5]{};
+    ID3D11UnorderedAccessView* noOutputs[2]{};
+    context->CSSetShaderResources(0, 5, empty);
+    context->CSSetUnorderedAccessViews(0, 2, noOutputs, nullptr);
+    context->CopyResource(pair.readback.Get(), result_.Get());
+    pair.fence = ++fenceValue_;
+    if (fence_ && FAILED(fenceContext_->Signal(fence_.Get(), pair.fence))) fence_.Reset();
+    context->SwapDeviceContextState(saved.Get(), nullptr);
+}
+
+void DecodedFrameDifference::ClearPreview()
+{
+    epoch_ = 0;
+    for (auto& p : staging_) p.ticket = 0;
+    for (auto& slot : previews_) slot.ticket = 0;
+    previous_.ticket = current_.ticket = 0;
+}
+
+// A speculative check and the playback decision consume the same six counters.
+HRESULT DecodedFrameDifference::TryRead(ID3D11DeviceContext1* context, Comparison& pair) const
+{
+    if (pair.mapped) return S_OK;
+    if (fence_ && fence_->GetCompletedValue() < pair.fence) return DXGI_ERROR_WAS_STILL_DRAWING;
+    D3D11_MAPPED_SUBRESOURCE map{};
+    const auto hr = context->Map(pair.readback.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map);
+    if (FAILED(hr)) return hr;
+    std::memcpy(pair.counters.data(), map.pData, pair.counters.size() * sizeof(UINT));
+    context->Unmap(pair.readback.Get(), 0);
+    pair.mapped = true;
+    return S_OK;
+}
+
+// This is only a dispatch cost hint. An inconclusive result requests both
+// pairs. It never authorizes dropping a frame or changing its media time.
+bool DecodedFrameDifference::CouldSkip(ID3D11DeviceContext1* context, Comparison& pair,
+                                       const RECT& visible) const
+{
+    if (!pair.anchor || FAILED(TryRead(context, pair))) return true;
+    const auto& v = pair.counters;
+    const DifferenceSummary summary{uint64_t(visible.right - visible.left) * (visible.bottom - visible.top),
+        v[0], v[1], v[2], v[4], v[5]};
+    const DifferenceMetrics metrics{summary.sum, summary.over8, summary.over16};
+    return summary.WithinReconstructionBounds() || metrics.WithinRepeatThreshold(summary.pixels);
+}
+
+uint64_t DecodedFrameDifference::Stage(ID3D11Device1* device, ID3D11DeviceContext1* context,
+    ID3D11Texture2D* source, UINT slice, const RECT& visible, int64_t pts, uint64_t epoch)
+{
+    // The normal decoder path establishes the device and processing extent.
+    // Never reinitialize that path from a speculative (possibly padded) surface.
+    if (!ready_ || !epoch || pts < 0 || device != device_.Get() || !source || format_ != DXGI_FORMAT_NV12)
+        return 0;
+    D3D11_TEXTURE2D_DESC desc{};
+    source->GetDesc(&desc);
+    const UINT w = (std::min)(width_, desc.Width), h = (std::min)(height_, desc.Height);
+    if (desc.Format != format_ || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || slice >= desc.ArraySize ||
+        visible.left < 0 || visible.top < 0 || visible.right <= visible.left || visible.bottom <= visible.top ||
+        UINT(visible.right) > w || UINT(visible.bottom) > h || ((w | h) & 1)) return 0;
+
+    auto& b = staging_[ticket_ % staging_.size()];
+    auto& a = staging_[(ticket_ + staging_.size() - 1) % staging_.size()];
+    if (epoch != epoch_ || (b.ticket && (!ContinuousSample(b.pts, pts) || !EqualRect(&b.visible, &visible)))) {
+        ClearPreview();
+        epoch_ = epoch;
+    }
+    auto& c = staging_[(ticket_ + 1) % staging_.size()];
+    if (!c.texture && !AllocatePicture(c)) return 0;
+    const D3D11_BOX box{0, 0, 0, w, h, 1};
+    context->CopySubresourceRegion(c.texture.Get(), 0, 0, 0, 0, source, slice, &box);
+    c.pts = pts;
+    c.visible = visible;
+    c.ticket = ++ticket_;
+    auto& slot = previews_[c.ticket % previews_.size()];
+    slot.ticket = c.ticket;
+    slot.pts = pts;
+    slot.visible = visible;
+    slot.adjacent.anchor = slot.across.anchor = 0;
+    if (!b.ticket) return c.ticket;
+
+    // RendererLock serializes all submits. Only the pair-specific staging
+    // buffer and tiles survive the next dispatch on this immediate context.
+    const auto issue = [&](const Picture& from, Comparison& dest) {
+        if (dest.readback || AllocateComparison(dest)) Dispatch(context, from, c, dest);
+    };
+    auto& prior = previews_[b.ticket % previews_.size()];
+    if (a.ticket && ContinuousSample(a.pts, c.pts) && previous_.ticket != b.ticket &&
+        CouldSkip(context, prior.adjacent, b.visible)) {
+        issue(a, slot.across);
+    }
+    issue(b, slot.adjacent);
+    // No CPU wait. Submit both comparisons together, including the last pair
+    // before a short queue or end of stream.
+    context->Flush();
+    return c.ticket;
+}
+
+bool DecodedFrameDifference::Adopt(uint64_t ticket, int64_t retainedPts)
+{
+    if (!ticket || !previous_.ticket || previous_.pts != retainedPts ||
+        !EqualRect(&previous_.visible, &current_.visible)) return false;
+    auto& slot = previews_[ticket % previews_.size()];
+    if (slot.ticket != ticket || slot.pts != current_.pts || !EqualRect(&slot.visible, &current_.visible))
+        return false;
+    for (auto* candidate : {&slot.adjacent, &slot.across}) {
+        if (candidate->anchor != previous_.ticket || candidate->previous != retainedPts) continue;
+        // Keep the exact GPU tiles alive across KeepCurrent and Session::Generate.
+        std::swap(active_, *candidate);
+        previewSpan_ = candidate == &slot.adjacent ? 1 : 2;
+        candidate->anchor = 0;
+        return true;
+    }
+    return false;
 }
 
 void DecodedFrameDifference::Submit(ID3D11Device1* device, ID3D11DeviceContext1* context,
-    ID3D11Texture2D* source, UINT slice, const RECT& visible, int64_t pts)
+    ID3D11Texture2D* source, UINT slice, const RECT& visible, int64_t pts,
+    uint64_t ticket, int64_t retainedPts)
 {
     cpuPreviousPts_ = cpuPendingPts_ = -1;
+    previewSpan_ = 0;
     cpuAnchor_ = false;
     tilesAvailable_ = false;
     pending_ = false;
@@ -389,7 +561,11 @@ void DecodedFrameDifference::Submit(ID3D11Device1* device, ID3D11DeviceContext1*
         return;
     }
     if (device_.Get() != device || width_ != desc.Width || height_ != desc.Height || format_ != desc.Format) {
+        // Queued samples may still have tickets from the previous resources.
+        const auto sequence = ticket_;
         *this = {};
+        ticket_ = sequence;
+        ticket = 0;
         device_ = device;
         width_ = desc.Width;
         height_ = desc.Height;
@@ -405,42 +581,18 @@ void DecodedFrameDifference::Submit(ID3D11Device1* device, ID3D11DeviceContext1*
 
     pendingPts_ = pts;
     current_.pts = pts;
+    current_.ticket = ticket;
+    nonBlocking_ = ticket != 0;
     current_.visible = visible;
     context->CopySubresourceRegion(current_.texture.Get(), 0, 0, 0, 0, source, slice, nullptr);
     if (gpuAnchor_ && ContinuousSample(previousPts_, pts)) {
-        const UINT rect[] = {UINT(visible.left), UINT(visible.top),
-            UINT(visible.right - visible.left), UINT(visible.bottom - visible.top)};
-        pixels_ = uint64_t(rect[2]) * rect[3];
-        ComPtr<ID3DDeviceContextState> saved;
-        context->SwapDeviceContextState(state_.Get(), &saved);
-        context->UpdateSubresource(area_.Get(), 0, nullptr, rect, 0, 0);
-        const UINT zero[4]{};
-        context->ClearUnorderedAccessViewUint(resultView_.Get(), zero);
-        ID3D11ShaderResourceView* inputs[] = {previous_.luma.Get(), previous_.chroma.Get(),
-                                             current_.luma.Get(), current_.chroma.Get(), nullptr};
-        ID3D11Buffer* area = area_.Get();
-        ID3D11UnorderedAccessView* outputs[] = {tilesWrite_.Get(), nullptr};
-        context->CSSetShader(compare_.Get(), nullptr, 0);
-        context->CSSetConstantBuffers(0, 1, &area);
-        context->CSSetShaderResources(0, 5, inputs);
-        context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
-        context->Dispatch((rect[2] + 15) / 16, (rect[3] + 15) / 16, 1);
-
-        outputs[0] = nullptr;
-        outputs[1] = resultView_.Get();
-        context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
-        ID3D11ShaderResourceView* tiles = tilesRead_.Get();
-        context->CSSetShaderResources(4, 1, &tiles);
-        context->CSSetShader(reduce_.Get(), nullptr, 0);
-        context->Dispatch((rect[2] + 63) / 64, (rect[3] + 63) / 64, 1);
-
-        ID3D11ShaderResourceView* empty[5]{};
-        ID3D11UnorderedAccessView* noOutputs[2]{};
-        context->CSSetShaderResources(0, 5, empty);
-        context->CSSetUnorderedAccessViews(0, 2, noOutputs, nullptr);
-        context->CopyResource(readback_.Get(), result_.Get());
-        if (fence_ && FAILED(fenceContext_->Signal(fence_.Get(), ++fenceValue_))) fence_.Reset();
-        context->SwapDeviceContextState(saved.Get(), nullptr);
+        pixels_ = uint64_t(visible.right - visible.left) * (visible.bottom - visible.top);
+        if (Adopt(ticket, retainedPts)) {
+            pending_ = true;
+            previousPts_ = pts;
+            return;
+        }
+        Dispatch(context, previous_, current_, active_);
         pending_ = true;
         // Let the readback overlap the rest of frame processing.
         context->Flush();
@@ -452,10 +604,12 @@ void DecodedFrameDifference::SubmitCpuNv12(const BYTE* source, size_t pitch, siz
     const RECT& visible, int64_t pts, bool measureLowMotion)
 {
     previousPts_ = pendingPts_ = -1;
+    previewSpan_ = 0;
     pending_ = gpuAnchor_ = false;
     tilesAvailable_ = false;
     cpuPendingPts_ = pts;
     cpuResult_ = FrameDifference::Unknown;
+    cpuSummary_ = {};
     if (!source || pts < 0 || !pitch || pitch % 2 || !height || height % 2 ||
         visible.left < 0 || visible.top < 0 || visible.right <= visible.left ||
         visible.bottom <= visible.top || size_t(visible.right) > pitch || size_t(visible.bottom) > height ||
@@ -477,7 +631,7 @@ void DecodedFrameDifference::SubmitCpuNv12(const BYTE* source, size_t pitch, siz
         cpuHeight_ = height;
     }
     if (cpuAnchor_ && ContinuousSample(cpuPreviousPts_, pts)) {
-        cpuResult_ = CompareCpuNv12(previousCpu_.data(), source, pitch, height, visible, measureLowMotion);
+        cpuResult_ = CompareCpuNv12(previousCpu_.data(), source, pitch, height, visible, measureLowMotion, cpuSummary_);
     }
     std::memcpy(currentCpu_.data(), source, bytes);
     cpuPreviousPts_ = pts;
@@ -500,32 +654,30 @@ void DecodedFrameDifference::KeepCurrent(int64_t pts)
     }
 }
 
-FrameDifference DecodedFrameDifference::Take(ID3D11DeviceContext1* context, int64_t pts, bool measureLowMotion)
+FrameDifference DecodedFrameDifference::Take(ID3D11DeviceContext1* context, int64_t pts, bool measureLowMotion,
+                                            DifferenceSummary* summary)
 {
+    if (summary) *summary = {};
     tilesAvailable_ = false;
     readbackResult_ = S_FALSE;
     if (cpuPendingPts_ == pts && pts >= 0) {
+        if (summary) *summary = cpuSummary_;
         if (cpuResult_ != FrameDifference::Unknown) readbackResult_ = S_OK;
         return cpuResult_;
     }
     if (!pending_ || pendingPts_ != pts) return FrameDifference::Unknown;
     pending_ = false;
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    const auto read = [&]() -> HRESULT {
-        if (fence_ && fence_->GetCompletedValue() < fenceValue_) return DXGI_ERROR_WAS_STILL_DRAWING;
-        return context->Map(readback_.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-    };
-    auto hr = read();
+    auto hr = TryRead(context, active_);
     // On a persistently busy queue, still check every sample but spend the
     // bounded retry budget only periodically. A ready result restores retries.
-    if (hr == DXGI_ERROR_WAS_STILL_DRAWING && consecutiveBusy_ % 4 == 0) {
+    if (!nonBlocking_ && hr == DXGI_ERROR_WAS_STILL_DRAWING && consecutiveBusy_ % 4 == 0) {
         // Video conversion has already run after Submit. Give any remaining
         // work a short opportunity to finish, then keep the original sample.
         const auto start = GetPreciseTick();
         const auto budget = GetPreciseTicksPerSecondI() / 500; // 2 ms
         if (!fence_) context->Flush();
         do {
-            hr = read();
+            hr = TryRead(context, active_);
             if (hr != DXGI_ERROR_WAS_STILL_DRAWING) break;
             SwitchToThread();
         } while (GetPreciseTick() - start < budget);
@@ -533,13 +685,16 @@ FrameDifference DecodedFrameDifference::Take(ID3D11DeviceContext1* context, int6
     consecutiveBusy_ = hr == DXGI_ERROR_WAS_STILL_DRAWING ? consecutiveBusy_ + 1 : 0;
     readbackResult_ = hr;
     if (FAILED(hr)) return FrameDifference::Unknown;
-    const auto* result = static_cast<const UINT*>(mapped.pData);
+    const auto& result = active_.counters;
     const DifferenceMetrics metrics{result[0], result[1], result[2]};
     const uint64_t strong = result[3];
     const auto largestTileSum = result[4];
     const auto largestTileOver16 = result[5];
-    context->Unmap(readback_.Get(), 0);
     if (strong * 100 > pixels_ * 60) return FrameDifference::Cut;
+    // The GPU sum is a UINT. Publish it only when this conservative
+    // upper bound excludes counter wrap even on very large textures.
+    if (summary && pixels_ * 8 + metrics.over8 * 247 <= UINT32_MAX)
+        *summary = {pixels_, metrics.sum, metrics.over8, metrics.over16, largestTileSum, largestTileOver16};
     // Only the matching Compare dispatch can reach here. A pending PTS
     // alone also exists on the first frame, when no tiles were written.
     tilesAvailable_ = true;
@@ -551,7 +706,7 @@ DifferenceTiles DecodedFrameDifference::BorrowTiles(int64_t previous, int64_t cu
     if (!tilesAvailable_ || !gpuAnchor_ || previous_.pts != previous || current_.pts != current ||
         !ContinuousSample(previous, current) || !EqualRect(&previous_.visible, &current_.visible))
         return {};
-    return {tilesRead_.Get(), current_.visible, previous, current};
+    return {active_.read.Get(), current_.visible, previous, current};
 }
 
 } // namespace mfg

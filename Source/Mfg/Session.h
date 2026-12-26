@@ -41,6 +41,9 @@ struct FrameGeometry {
     RECT present; // video rectangle in presentation pixels
     const DifferenceTiles* differences = nullptr; // Borrowed only during Generate.
     bool colorBuffersHDR = false; // Active PQ output, independent of texture bit depth.
+    // Borrowed only during Generate. Full-frame flow accepts one interior
+    // phase per output, in increasing order. Empty means uniform spacing.
+    std::span<const float> flowPhases{};
 };
 struct Batch {
     uint64_t serial=0;
@@ -109,7 +112,10 @@ public:
         const FrameGeometry* geometry = nullptr);
     FlowMotion TakeFlowMotion(int64_t pts);
     // x1 Auto: keep the source frame in the SAME queued presenter without NGX.
-    bool CaptureOriginal(ID3D11Texture2D* image,int64_t timestamp,Batch& batch,const DepthInput* depth = nullptr);
+    bool CaptureOriginal(ID3D11Texture2D* image,int64_t timestamp,Batch& batch,const DepthInput* depth,
+        const FrameGeometry& geometry);
+    bool CanReplayOriginal(ID3D11Device1* device, ID3D11Texture2D* next, const OriginalSnapshot& original,
+        int64_t pts, const FrameGeometry& geometry) const;
     // Non-blocking completion and NGX validity check for a synthetic phase.
     // No presentation lock or CPU fence wait is performed here.
     bool Ready(uint64_t serial,unsigned index) const;

@@ -93,7 +93,8 @@ bool CDX11VideoProcessor::SkipOverdueOriginal(REFERENCE_TIME pts, bool discontin
     return true;
 }
 
-const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std::optional<uint64_t>& deferredFrameFence)
+const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std::optional<uint64_t>& deferredFrameFence,
+                                                         REFERENCE_TIME reserved)
 {
     // A bank choice must belong only to this one admission attempt.
     m_mfg.ClearNextBankReservation();
@@ -103,7 +104,8 @@ const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std
     const auto completed = m_completedFence ? m_completedFence->GetCompletedValue() : 0;
     if (m_completedFence) RefreshCompletedMemoryBudget(completed);
     if (m_completedFrames.size() >= 256) return "completed_wait_queue_limit";
-    const auto maxLead = m_extendedStartupPending ? CompletedStartupLead : CompletedLead;
+    const auto maxLead = m_extendedStartupPending ? CompletedStartupLead :
+        CompletedLead - std::clamp<REFERENCE_TIME>(reserved, 0, UNITS / 4);
     if (due + m_rtVideoDelay - REFERENCE_TIME(stream) > maxLead) return "completed_wait_lookahead";
     const bool hasCompletedFrame = !m_completedFrames.empty();
     if (!hasCompletedFrame && m_completedBatches.empty()) return nullptr;
@@ -263,6 +265,7 @@ HRESULT CDX11VideoProcessor::RenderCompletedSample(IMediaSample* sample)
         CDX11VideoProcessor& owner;
         ~Reset() {
             owner.m_completingSample = false;
+            owner.m_cadencePreview.Clear();
             owner.m_completedTarget.reset();
         }
     } reset{*this};
@@ -453,6 +456,18 @@ bool CDX11VideoProcessor::QueueCompletedFrame(CompletedFrame&& frame)
     if (frame.phase == mfg::MaxGenerated) {
         m_sceneAnalysis.previousOriginal = frame.sceneFrame;
     }
+    // Replace a provisional source only after the next pair has successfully
+    // rendered and fenced a G for that exact slot. A cut or a missed phase
+    // leaves the original intact.
+    if (frame.phase != mfg::MaxGenerated && !m_completedFrames.empty() &&
+        m_completedFrames.back().provisional && m_completedFrames.back().due == frame.due) {
+        auto& original = m_completedFrames.back();
+        frame.retainedPts = original.pts;
+        frame.end = original.end;
+        if (m_completedBackBuffer.frameFence == original.fence) InvalidateCompletedBackBuffer();
+        RecycleCompletedFrame(std::move(original));
+        m_completedFrames.pop_back();
+    }
     m_completedFrames.push_back(std::move(frame));
     m_completedPresenter.Wake();
     return true;
@@ -510,7 +525,11 @@ bool CDX11VideoProcessor::PrepareCompletedBatch(REFERENCE_TIME stream, bool orig
             dropCount = &m_completedStatsDrops.composeLate;
         } else if (!surface.texture) {
             drop = "completed_drop_surface";
-        } else if (!m_completedFrames.empty() && phase.presentationTime <= m_completedFrames.back().due) {
+        } else if (phase.replacesPrevious ?
+                   (m_completedFrames.empty() || !m_completedFrames.back().provisional ||
+                    m_completedFrames.back().presentRetried || m_completedFrames.back().pts != phase.interpolationStart ||
+                    phase.presentationTime != m_completedFrames.back().due) :
+                   (!m_completedFrames.empty() && phase.presentationTime <= m_completedFrames.back().due)) {
             drop = "completed_drop_overlap";
         } else {
             result = AcquireCompletedTarget(batch.target.image.desc, target);
@@ -555,12 +574,35 @@ bool CDX11VideoProcessor::PrepareCompletedBatch(REFERENCE_TIME stream, bool orig
     const auto serial = original.serial;
     const auto pts = original.timestamp;
     auto& target = batch.target;
+    if (original.hiddenOriginal) {
+        // A later reference position puts the last G on B's nominal slot.
+        // Retain B's identity for duplicate extension and future scene lookup.
+        if (!m_completedFrames.empty() && m_completedFrames.back().serial == serial &&
+            m_completedFrames.back().due == original.presentationTime) {
+            auto& replacement = m_completedFrames.back();
+            replacement.retainedPts = pts;
+            replacement.end = target.end;
+            m_sceneAnalysis.previousOriginal = target.sceneFrame;
+            RecycleCompletedFrame(std::move(target));
+            m_completedBatches.pop_front();
+            m_pDeviceContext->Flush();
+            return true;
+        }
+        // An earlier reference position assigns B's slot to the next pair.
+        // Keep a displayable B until that pair actually covers it.
+        target.provisional = true;
+    }
     target.due = original.presentationTime;
     target.serial = original.serial;
     target.mfg = true;
     const mfg::FrameSurface surface{original.original->texture.Get(), original.original->view.Get()};
+    // Skip only the identity blit. Keep the render-target unbind, preview
+    // processing, queue fence and snapshot lifetime shared with the normal path.
+    const bool originalInTarget = batch.capturedTargetSerial && batch.capturedTargetSerial == original.serial &&
+        !previousFormat && !original.hiddenOriginal && !original.nativeInput && target.pts == original.timestamp;
     auto rendered = RenderMfgVideo(surface, original.nativeInput, target.image.pTexture, original.timestamp,
-                                   picture, batch.videoOnlyInput, previousFormat, projected, batch.postVsrGeneration);
+                                   picture, batch.videoOnlyInput, previousFormat, projected, batch.postVsrGeneration,
+                                   originalInTarget);
     if (FAILED(rendered)) {
         rendered = RenderMfgVideo(surface, original.nativeInput, target.image.pTexture, original.timestamp,
                                   picture, batch.videoOnlyInput, true, projected, batch.postVsrGeneration);
@@ -846,15 +888,15 @@ bool CDX11VideoProcessor::PresentCompletedFrame()
     auto frame = std::move(m_completedFrames.front());
     m_completedFrames.pop_front();
     bool dropGenerated = false;
-    if (frame.phase != mfg::MaxGenerated && !m_completedFrames.empty()) {
+    if (frame.phase != mfg::MaxGenerated && frame.retainedPts < 0 && !m_completedFrames.empty()) {
         const auto& next = m_completedFrames.front();
         if (next.due <= REFERENCE_TIME(stream)) {
-            dropGenerated = next.phase == mfg::MaxGenerated || next.fence <= completed;
+            dropGenerated = next.phase == mfg::MaxGenerated || next.retainedPts >= 0 || next.fence <= completed;
             if (!dropGenerated) {
                 // A due but unfinished synthetic frame cannot replace a ready
                 // one. Still leave the next refresh available for an original.
                 const auto original = std::find_if(m_completedFrames.begin(), m_completedFrames.end(),
-                    [](const auto& queued) { return queued.phase == mfg::MaxGenerated; });
+                    [](const auto& queued) { return queued.phase == mfg::MaxGenerated || queued.retainedPts >= 0; });
                 const auto refresh = m_dRefreshPeriodMs >= 1.0 && m_dRefreshPeriodMs <= 1000.0 ?
                     REFERENCE_TIME(m_dRefreshPeriodMs * (UNITS / 1000)) : REFERENCE_TIME(0);
                 dropGenerated = refresh <= 0 || (original != m_completedFrames.end() &&
@@ -931,8 +973,8 @@ bool CDX11VideoProcessor::PresentCompletedFrame()
         return false;
     }
     if (hr == S_OK && !frame.sourceColorFinal) RememberPresentedSvdLutB2(frame.pts, frame.fence);
-    if (hr == S_OK && frame.phase == mfg::MaxGenerated) {
-        m_pFilter->ReportCompletedMediaTime(frame.pts, frame.end);
+    if (hr == S_OK && (frame.phase == mfg::MaxGenerated || frame.retainedPts >= 0)) {
+        m_pFilter->ReportCompletedMediaTime(frame.retainedPts >= 0 ? frame.retainedPts : frame.pts, frame.end);
         m_pFilter->m_DrawStats.Add(GetPreciseTick());
     }
     if (hr == S_OK) {
@@ -1208,6 +1250,12 @@ void CDX11VideoProcessor::ClearCompletedFrames(bool release)
     m_completedBatches.clear();
     m_completedTarget.reset();
     m_completedGroups.Clear();
+    m_cadencePreview.Clear();
+    m_mfgDecodedDifference.Reset();
+    for (auto& entry : m_cadenceSamples) {
+        entry.pts = -1;
+        if (release) entry.readback = {};
+    }
     m_completedDisplayPacing.Reset();
     m_completedPresentFairness.Reset();
     m_completedBufferStatsTick = 0;

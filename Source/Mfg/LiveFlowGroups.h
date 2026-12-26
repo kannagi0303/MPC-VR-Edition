@@ -13,6 +13,7 @@
 #include "LiveFlowMediaClock.h"
 #include "AdaptiveSourceCadence.h"
 #include "BufferedPhasePlan.h"
+#include "MotionPlan.h"
 #include "RepeatFrameTiming.h"
 #include <algorithm>
 #include <cmath>
@@ -38,6 +39,33 @@ class LiveFlowGroups {
     double typicalSpan_ = 0.0; // DirectShow 100-ns units; detect cuts/stalls
     LiveFlowMediaClock clock_;
     AdaptiveSourceCadence dynamicCadence_;
+
+    // Validate the entire selection before claiming any bank views. Motion
+    // plans use one-based G indices and an optional terminal zero for B.
+    static bool SelectMotionPhases(const MotionPlan& plan, const Batch& batch, int64_t span,
+                                   BufferedPhasePlan<MaxMultiplier>& selected) {
+        if (!plan.count || plan.count > MaxMultiplier || batch.generated > MaxGenerated ||
+            plan.multiplier != batch.generated + 1 || plan.count > plan.multiplier) return false;
+        auto lastPts = batch.previous;
+        for (unsigned i = 0; i < plan.count; ++i) {
+            const auto phase = plan.phase[i];
+            if (i && plan.due[i] <= plan.due[i - 1]) return false;
+            if (!phase) {
+                if (i + 1 != plan.count) return false;
+                selected.frames[i] = {MaxGenerated, batch.current, plan.due[i]};
+            } else {
+                const auto alpha = plan.alpha[i];
+                if (phase > batch.generated || (i && phase <= plan.phase[i - 1]) ||
+                    span <= 0 || span > 2'500'000 || !(alpha > 0 && alpha < 1)) return false;
+                const auto stamp = batch.previous + std::llround(double(span) * alpha);
+                if (stamp <= lastPts || stamp >= batch.current) return false;
+                selected.frames[i] = {phase - 1, stamp, plan.due[i]};
+                lastPts = stamp;
+            }
+        }
+        selected.count = plan.count;
+        return true;
+    }
 
     void RemoveEmptyFront() {
         while (!groups_.empty() && groups_.front().next >= groups_.front().pictures.size()) {
@@ -105,7 +133,7 @@ public:
                    bool nativeInput, unsigned bankCount, bool autoCadence = false,
                    bool adaptiveSourceTiming = false, bool repeatBridge = false,
                    const PresentationTiming& timing = {}, DeadlineMode deadlineMode = DeadlineMode::Qpc,
-                   LegacyPictureRoute route = {}) {
+                   LegacyPictureRoute route = {}, const MotionPlan* plan = nullptr) {
         QueueDrops drops;
         if (!batch.serial || !batch.original) return drops;
         bankCount = std::clamp(bankCount, 2u, 4u);
@@ -168,15 +196,34 @@ public:
                                       index == MaxGenerated ? -1 : batch.previous, presentAt + videoDelay, route});
             if (index != MaxGenerated) ++generatedPending_;
         };
+        if (!usesQpc && plan && (!unusual || !batch.generated)) {
+            BufferedPhasePlan<MaxMultiplier> selected;
+            if (SelectMotionPhases(*plan, batch, span, selected)) {
+                for (unsigned i = 0; i < selected.count; ++i) {
+                    const auto& frame = selected.frames[i];
+                    append(frame.mediaPts, frame.presentationTime, frame.index);
+                    if (!i && frame.index != MaxGenerated && frame.presentationTime == timing.previous &&
+                        !group.pictures.empty()) group.pictures.front().replacesPrevious = true;
+                }
+                if (selected.frames[selected.count - 1].index != MaxGenerated) {
+                    // Keep B as the bank endpoint and fallback even when the
+                    // last visible slot belongs to G at the same deadline.
+                    append(batch.current, timing.End(batch.current), MaxGenerated);
+                    group.pictures.back().hiddenOriginal = group.pictures.size() > 1;
+                }
+                groups_.push_back(std::move(group));
+                return drops;
+            }
+        }
         // Pick a better NGX phase when the display slots are full. A missing
         // phase must keep its existing slot so it does not shift the cadence.
         const bool planInDisplaySlots = !usesQpc && timing.slots > 1 &&
             totalPhases > timing.slots - 1 && phases == timing.slots - 1;
         if (phases && span > 0 && planInDisplaySlots) {
-            const auto plan = PlanBufferedPhases<MaxGenerated>(batch.previous, batch.current,
+            const auto buffered = PlanBufferedPhases<MaxGenerated>(batch.previous, batch.current,
                 timing.Start(batch.previous), timing.End(batch.current), totalPhases, timing.slots);
-            for (unsigned i = 0; i < plan.count; ++i) {
-                const auto& phase = plan.frames[i];
+            for (unsigned i = 0; i < buffered.count; ++i) {
+                const auto& phase = buffered.frames[i];
                 append(phase.mediaPts, phase.presentationTime, phase.index);
             }
         } else if (phases && span > 0) {

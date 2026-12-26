@@ -182,6 +182,8 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
 		return !playFirst || m_mfg.PollWarmup(m_pDevice, m_pDeviceContext, input);
 	};
 	bool useMfg = canQueueMfg && canEnhance;
+    if (useMfg && m_completingSample && !wantsProjection && !projected &&
+        SkipCompletedRepeat(frameStartTime)) return S_OK;
 	bool nativeWarmupSelected = false;
 	bool nativeWarmupPending = false;
 	m_extendedStartupPending = playFirst && (!canEnhance && (prepareMfg || wantSr));

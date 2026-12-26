@@ -26,6 +26,7 @@
 #include "Times.h"
 #include "Mfg/CadenceTrace.h"
 #include <cstring>
+#include <ID3DVideoMemoryConfiguration.h>
 
 // A note on the thread itself, for whoever looks at a frozen player from outside.
 //
@@ -232,6 +233,23 @@ HRESULT CMpcVideoRenderer::WaitForRenderTime(uint64_t epoch,
 	}
 }
 
+// The CPU preview must use the same contiguous NV12 layout as CopySample.
+// Never reinterpret an unsupported D3D surface as system memory.
+static bool CanStageCpuNv12(IMediaSample* sample, int pitch, UINT lines, UINT width, UINT height)
+{
+    if (pitch <= 0 || UINT(pitch) < width || !width || !height || lines < height + height / 2 ||
+        sample->GetActualDataLength() < int64_t(pitch) * lines || sample->GetSize() < int64_t(pitch) * lines)
+        return false;
+    if (CComQIPtr<IMediaSampleD3D11> decoded = sample) return false;
+    if (CComQIPtr<IMediaSideData> side = sample) {
+        const BYTE* data = nullptr;
+        size_t size = 0;
+        if (SUCCEEDED(side->GetSideData(IID_MediaSideDataDOVIMetadataV2, &data, &size)) && size) return false;
+    }
+    BYTE* data = nullptr;
+    return SUCCEEDED(sample->GetPointer(&data)) && data;
+}
+
 HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
 {
 	if (!m_depthLookahead) {
@@ -246,6 +264,7 @@ HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
         const bool formatChange = pSample->GetMediaType(&changed) == S_OK;
         if (changed) DeleteMediaType(changed);
         bool stage = false;
+        REFERENCE_TIME cadencePeriod = 0;
         if (m_localFile && !m_avcSourceClock && !formatChange && pSample->IsPreroll() != S_OK &&
             pSample->IsDiscontinuity() != S_OK && pSample->GetTime(&pts, &end) == S_OK && pts >= 0 && end > pts) {
             CAutoLock render(&m_RendererLock);
@@ -255,21 +274,33 @@ HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
             if (dx11 && !ticket->Cancelled() && !LookaheadCancelled(epoch) && !m_bFlushing &&
                 m_State == State_Running && m_bStreaming && !m_Stepping && m_completedSegmentRate == 1.0 &&
                 dx11->CanBufferCompletedSample() && dx11->m_completedLast &&
-                dx11->m_completedLast->sourceColorFinal && dx11->m_processingSize.cx > 0 &&
-                !dx11->m_extendedStartupPending && !dx11->m_resizePending && !dx11->CompletedGeometryChanging() &&
-                dx11->m_svdLutRawTest.activationPts != INVALID_TIME && !dx11->m_svdLutRawTest.failed &&
-                dx11->m_svdLutRawTest.model.GetState() == svdlut::ModelWorker::State::Ready &&
-                dx11->EarlyOriginalRoute(dx11->m_srcRect, dx11->ProcessingRect())) {
-                // The allocator retains the decoder surface while this sample
-                // is referenced. No clone, metadata loss or texture copy.
-                stage = dx11->CanStageOriginal(pSample);
+                !dx11->m_extendedStartupPending && !dx11->m_resizePending && !dx11->CompletedGeometryChanging()) {
+                const bool color = dx11->m_completedLast->sourceColorFinal && dx11->m_processingSize.cx > 0 &&
+                    dx11->m_svdLutRawTest.activationPts != INVALID_TIME && !dx11->m_svdLutRawTest.failed &&
+                    dx11->m_svdLutRawTest.model.GetState() == svdlut::ModelWorker::State::Ready &&
+                    dx11->EarlyOriginalRoute(dx11->m_srcRect, dx11->ProcessingRect());
+                CRefTime stream;
+                const bool cadence = !dx11->CanProjectJvr() && dx11->MfgFrameAnalysisEligible() &&
+                    !dx11->m_mfg.Failed() && !dx11->m_mfgPresentFailed &&
+                    end - pts >= 80'000 && end - pts <= 800'000 &&
+                    SUCCEEDED(StreamTime(stream)) && pts + dx11->m_rtVideoDelay - REFERENCE_TIME(stream) > 200'000;
+                // Keep original metadata and allocator leases. CPU samples
+                // are admitted only for the bounded Auto cadence window.
+                stage = (color || cadence) && dx11->CanStageOriginal(pSample);
+                if (cadence) {
+                    stage = stage || CanStageCpuNv12(pSample, dx11->m_srcPitch, dx11->m_srcLines,
+                                                     dx11->m_srcWidth, dx11->m_srcHeight);
+                    if (stage) {
+                        dx11->StageCadenceSample(pSample, pts, epoch);
+                        cadencePeriod = end - pts;
+                    }
+                }
             }
         }
         if (stage) {
             try {
-                // The queue never waits for a FUTURE frame. It only provides
-                // bounded backpressure when the one pending slot is occupied.
-                if (m_depthLookahead->Push(pSample, pts, 0, epoch, ticket)) return S_OK;
+                // Wait for queue capacity only outside RendererLock.
+                if (m_depthLookahead->Push(pSample, pts, 0, epoch, ticket, cadencePeriod)) return S_OK;
                 // False is cancellation/shutdown, never an accepted original.
                 if (ticket->Cancelled() || LookaheadCancelled(epoch)) return S_OK;
             } catch (const std::bad_alloc&) {
@@ -462,7 +493,8 @@ std::optional<HRESULT> CMpcVideoRenderer::ReceiveCompletedSample(IMediaSample* s
 			} else if ((discontinuity && pending) || dx11->LegacyFramesPending()) {
                 dx11->FinishEarlyOriginal();
 				block = "completed_wait_drain";
-			} else if (!(block = dx11->CompletedAdmissionBlock(pts, deferredFrameFence))) {
+			} else if (!(block = dx11->CompletedAdmissionBlock(pts, deferredFrameFence,
+                lookaheadEpoch ? m_depthLookahead->CadenceLead(lookaheadEpoch, pts) : 0))) {
 				const auto acquired = dx11->PrepareCompletedTarget();
 				if (acquired == S_OK) {
 					if (waitTrace.reason) waitTrace.admitted = GetPreciseTick();
@@ -507,8 +539,11 @@ std::optional<HRESULT> CMpcVideoRenderer::ReceiveCompletedSample(IMediaSample* s
                     }
                     HRESULT hr;
                     try {
+                        if (lookaheadEpoch && !discontinuity)
+                            dx11->PrepareCadencePreview(sample, pts, lookaheadEpoch);
                         hr = dx11->RenderCompletedSample(sample);
                     } catch (...) {
+                        dx11->m_completedTarget.reset();
                         dx11->FinishEarlyOriginal();
                         ClearPendingSample();
                         CancelNotification();

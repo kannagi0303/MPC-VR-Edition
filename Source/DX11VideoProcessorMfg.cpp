@@ -7,6 +7,7 @@
 #include "Mfg/DisplayCadence.h"
 #include "Times.h"
 #include "Mfg/CadenceTrace.h"
+#include "Mfg/Reconstructible.h"
 #include <algorithm>
 #include <limits>
 #include <new>
@@ -253,15 +254,18 @@ void CDX11VideoProcessor::SwitchMfgUpscaleSlot(unsigned requestedMode) {
     m_mfgProcessingMode = requestedMode;
 }
 
-void CDX11VideoProcessor::ResetMfgFrameAnalysis() {
+void CDX11VideoProcessor::ResetMfgFrameAnalysis(bool keepOriginalPrime) {
+    m_motionTimeline.Reset();
     m_mfgDecodedDifference.Reset();
     m_mfgPendingRepeats.store(0, std::memory_order_relaxed);
+    if (m_reconstructionEnd >= 0) keepOriginalPrime = false;
+    m_reconstructionEnd = -1;
     m_mfgRepeatHold = false;
     m_mfgLowMotionActive = false;
     m_mfgLowMotionStreak = 0;
     m_mfgQuietFlowCredit = 0;
     m_mfgQuietFlowPts = -1;
-    m_mfgOriginalPrime.reset();
+    if (!keepOriginalPrime) m_mfgOriginalPrime.reset();
 }
 
 bool CDX11VideoProcessor::MfgDepthSourceEligible() const {
@@ -507,6 +511,103 @@ bool CDX11VideoProcessor::NextMfg(int64_t& deadline) {
     return LiveFlowCoreEnabled() ? m_mfgLiveFlowGroups.Next(deadline,std::max(leadTicks,prepareTicks),leadTicks)
                                  : m_mfgQueue.Next(deadline,leadTicks);
 }
+
+namespace {
+// Use the same VFR and display budget at both readback opportunities.
+struct RepeatWindow {
+    REFERENCE_TIME limit, nextDuration;
+    bool shortSpan;
+
+    RepeatWindow(REFERENCE_TIME period, REFERENCE_TIME duration, REFERENCE_TIME span) {
+        period = std::clamp<REFERENCE_TIME>(period, 0, 2'500'000);
+        limit = std::clamp<REFERENCE_TIME>(period * 3 + period / 2, 800'000, 2'500'000);
+        nextDuration = duration > 0 ? std::min<REFERENCE_TIME>(duration, 2'500'000) : period;
+        shortSpan = span <= limit - nextDuration;
+    }
+    bool Fits(REFERENCE_TIME previous, REFERENCE_TIME pts, REFERENCE_TIME epoch,
+              double refreshHz, unsigned multiplier) const {
+        return shortSpan && mfg::RepeatFitsDisplayBudget(previous, pts, nextDuration, epoch, refreshHz, multiplier);
+    }
+};
+}
+
+bool CDX11VideoProcessor::TryBridgeOriginal(REFERENCE_TIME pts, REFERENCE_TIME period, double hz,
+    unsigned limit, mfg::FrameDifference difference, const mfg::DifferenceSummary& summary) {
+    if (m_reconstructionEnd >= 0 || m_mfgRepeatHold || m_mfgAutoLastPts < 0 ||
+        pts <= m_mfgAutoLastPts) return false;
+    const bool reconstruct = difference != mfg::FrameDifference::Duplicate;
+    if (reconstruct && (!m_completingSample || !m_completedTarget || m_completedTarget->pts != pts ||
+        m_mfgLowMotionActive || m_mfgPendingRepeats.load(std::memory_order_relaxed) ||
+        !mfg::CanReconstruct(m_cadencePreview, summary, m_mfgAutoLastPts, pts, period,
+            m_mfgAutoEpoch, hz, limit, difference) ||
+        !m_mfgRepeatTiming.HasReconstructionRoom(m_mfgAutoLastPts, m_cadencePreview.Samples()[2].pts,
+            m_mfgAutoEpoch, hz, limit))) return false;
+    const RepeatWindow window(period, m_sampleDuration, pts - m_mfgAutoLastPts);
+    if (!window.Fits(m_mfgAutoLastPts, pts, m_mfgAutoEpoch, hz, limit) ||
+        (m_completingSample && !ExtendCompletedOriginal(pts))) return false;
+
+    // Keep A as the media and decoded anchor. Only the pending span is shared
+    // with duplicate removal; do not count a reconstructed picture as a repeat.
+    if (reconstruct) m_reconstructionEnd = m_cadencePreview.Samples()[2].pts;
+    m_mfgPendingRepeats.fetch_add(1, std::memory_order_relaxed);
+    if (!reconstruct) ++m_mfgRepeatsBypassed;
+    if (mfg::SourceCadenceTrace().Enabled())
+        mfg::SourceCadenceTrace().Record(reconstruct ? "reconstruct_bypassed" : "repeat_bypassed", GetPreciseTick(), pts, -1,
+            0, mfg::MaxGenerated, 0, 0, 0, false, 0, 0);
+    return true;
+}
+
+// RendererLock protects both queues. Only extend an original still owned by
+// the presenter. Its media end also covers a terminal repeat without B.
+bool CDX11VideoProcessor::ExtendCompletedOriginal(REFERENCE_TIME pts) {
+    if (!m_completedTarget || m_completedTarget->pts != pts || m_completedTarget->end <= pts ||
+        m_completedTarget->projected || m_pFilter->m_Stepping || CompletedGeometryChanging() ||
+        m_pFilter->m_completedSegmentRate != 1.0 || m_pFilter->m_playbackCancel.Capture()->Cancelled())
+        return false;
+    CompletedFrame* anchor = nullptr;
+    if (!m_completedBatches.empty()) {
+        auto& batch = m_completedBatches.back();
+        if (batch.phases.empty() || batch.phases.back().index != mfg::MaxGenerated ||
+            batch.phases.back().timestamp != m_mfgAutoLastPts) return false;
+        anchor = &batch.target;
+    } else if (!m_completedFrames.empty()) {
+        anchor = &m_completedFrames.back();
+        if (!anchor->mfg || (anchor->phase != mfg::MaxGenerated && anchor->retainedPts < 0)) return false;
+    }
+    if (!anchor || (anchor->retainedPts >= 0 ? anchor->retainedPts : anchor->pts) != m_mfgAutoLastPts || anchor->projected ||
+        anchor->picture != m_completedTarget->picture || anchor->videoOnly != m_completedTarget->videoOnly)
+        return false;
+    CRefTime stream;
+    if (FAILED(m_pFilter->StreamTime(stream)) || anchor->due <= REFERENCE_TIME(stream)) return false;
+    anchor->end = (std::max)(anchor->end, m_completedTarget->end);
+    m_mfg.ClearNextBankReservation();
+    return true;
+}
+
+bool CDX11VideoProcessor::SkipCompletedRepeat(REFERENCE_TIME pts) {
+    if (!m_completedTarget || !m_mfgInputModeKnown || m_mfgAutoLastPts < 0 || pts <= m_mfgAutoLastPts ||
+        m_mfgRepeatHold || m_mfgPresentFailed || m_mfg.Failed() || !MfgFrameAnalysisEligible() ||
+        !m_mfgDecodedDifference.ReadyForEarlyRead(pts)) return false;
+    mfg::DifferenceSummary summary;
+    const auto difference = m_mfgDecodedDifference.Take(m_pDeviceContext, pts, m_mfgLowMotionEnabled, &summary);
+    m_completedTarget->decodedDifference = difference;
+    m_completedTarget->decodedMean = summary.pixels ? summary.Mean() : -1.;
+    const double hz = m_dRefreshPeriodMs > 0 ? 1000.0 / m_dRefreshPeriodMs : 0.0;
+    if (!TryBridgeOriginal(pts, m_pFilter->m_FrameStats.GetAverageFrameDuration(), hz,
+            m_mfg.MaxAvailableMultiplier(), difference, summary)) return false;
+    if (mfg::SourceCadenceTrace().Enabled()) {
+        mfg::SourceCadenceTrace().Record("repeat_compare", GetPreciseTick(), pts, -1,
+            0, unsigned(difference), m_mfgDecodedDifference.PreviewSpan(), 0, 0, false, 0, m_mfgDecodedDifference.ReadbackResult());
+        mfg::SourceCadenceTrace().Record(m_reconstructionEnd >= 0 ? "reconstruct_early" : "completed_repeat_early", GetPreciseTick(), pts, -1,
+            0, mfg::MaxGenerated, 0, 0, 0, false, 0, S_OK);
+    }
+    // Only the target clear may have run. Keep the retained decoded anchor,
+    // its x1 prime and its Auto PTS for the next distinct picture.
+    RecycleCompletedFrame(std::move(*m_completedTarget));
+    m_completedTarget.reset();
+    return true;
+}
+
 bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timestamp, bool& overlayInputHandled,
     bool nativeInput, bool postVsrInput, bool videoOnlyInput, bool projected) {
     // Source and NGX GPU producer use the same playback cancellation ticket.
@@ -551,43 +652,37 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
     const auto priorOriginalPts = m_mfgAutoLastPts;
     if (timestamp < priorOriginalPts) m_postSrCuts.clear();
     bool repeatBridge = false;
+    bool reconstructing = false;
+    double decodedMean = -1.;
     unsigned repeats = 0;
     bool timingEligible = false;
     bool resumeAfterSaving = false;
     bool lowMotionCandidate = false;
     mfg::DifferenceTiles motionTiles;
     if (checkFrames) {
-        const auto difference = m_mfgDecodedDifference.Take(m_pDeviceContext, timestamp, m_mfgLowMotionEnabled);
+        // A cached result already had its one reconstruction decision upstream.
+        // Leave the summary empty so a rejected reconstruction stays rejected.
+        mfg::DifferenceSummary summary;
+        const bool cached = m_completingSample && m_completedTarget && m_completedTarget->pts == timestamp &&
+            m_completedTarget->decodedDifference.has_value();
+        const auto difference = cached ? *m_completedTarget->decodedDifference :
+            m_mfgDecodedDifference.Take(m_pDeviceContext, timestamp, m_mfgLowMotionEnabled, &summary);
+        decodedMean = cached ? m_completedTarget->decodedMean : (summary.pixels ? summary.Mean() : -1.);
         if (mfg::SourceCadenceTrace().Enabled()) {
             mfg::SourceCadenceTrace().Record("repeat_compare", GetPreciseTick(), timestamp, -1,
-                0, unsigned(difference), 0, 0, 0, false, 0, m_mfgDecodedDifference.ReadbackResult());
+                0, unsigned(difference), m_mfgDecodedDifference.PreviewSpan(), 0, 0, false, 0, m_mfgDecodedDifference.ReadbackResult());
         }
         const bool comparable = priorOriginalPts >= 0 && timestamp > priorOriginalPts;
         const bool duplicate = comparable && difference == mfg::FrameDifference::Duplicate;
         const bool changed = difference == mfg::FrameDifference::Different || difference == mfg::FrameDifference::LowMotion;
         // Bound the window for bridging repeats. After a long hold, keep
         // presenting the still original so subtitles and OSD can advance.
-        const auto duration = std::clamp<REFERENCE_TIME>(
-            inputPeriod, 0, 2'500'000);
-        // Allow jitter around the estimated duration, including alternating
-        // short and long VFR samples at the end of a confirmed repeat run.
-        const auto bridgeLimit = std::clamp<REFERENCE_TIME>(duration * 3 + duration / 2, 800'000, 2'500'000);
         const auto span = timestamp - priorOriginalPts;
-        const auto nextFrameDuration = m_sampleDuration > 0
-            ? std::min<REFERENCE_TIME>(m_sampleDuration, 2'500'000) : duration;
-        const bool shortSpan = span + nextFrameDuration <= bridgeLimit;
-        const bool repeatFits = duplicate && !m_mfgRepeatHold && shortSpan &&
-            mfg::RepeatFitsDisplayBudget(priorOriginalPts, timestamp, nextFrameDuration,
-                m_mfgAutoEpoch, refreshHz, maxMultiplier);
-        if (repeatFits && !m_completingSample) {
-            m_mfgPendingRepeats.fetch_add(1, std::memory_order_relaxed);
-            ++m_mfgRepeatsBypassed;
-            if (mfg::SourceCadenceTrace().Enabled()) {
-                mfg::SourceCadenceTrace().Record("repeat_bypassed", GetPreciseTick(), timestamp, -1,
-                    0, mfg::MaxGenerated, 0, 0, 0, false, 0, 0);
-            }
+        const RepeatWindow window(inputPeriod, m_sampleDuration, span);
+        const auto bridgeLimit = window.limit;
+        const bool shortSpan = window.shortSpan;
+        if (TryBridgeOriginal(timestamp, inputPeriod, refreshHz, maxMultiplier, difference, summary))
             return true;
-        }
 
         repeats = m_mfgPendingRepeats.exchange(0, std::memory_order_relaxed);
         const bool repeatPending = repeats != 0;
@@ -600,6 +695,15 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         // A repeat retained for the budget can close a pending gap. Keep the
         // same cadence rules for that shorter span.
         repeatBridge = repeatPending && (changed || readbackBusy || duplicate) && span > 0 && span <= bridgeLimit;
+        if (m_reconstructionEnd >= 0) {
+            if (timestamp != m_reconstructionEnd || !repeatBridge) {
+                repeatBridge = false;
+                m_mfgOriginalPrime.reset();
+            } else {
+                reconstructing = true;
+            }
+            m_reconstructionEnd = -1;
+        }
         resumeAfterSaving = m_mfgLowMotionActive && changed && comparable && !repeatPending && span <= 2'500'000;
         lowMotionCandidate = m_mfgLowMotionEnabled && comparable && !repeatPending && !duplicate &&
             (difference == mfg::FrameDifference::LowMotion || difference == mfg::FrameDifference::Duplicate);
@@ -652,7 +756,8 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         m_mfgDecodedDifference.KeepCurrent(timestamp);
     } else {
         if (m_mfgPendingRepeats.load(std::memory_order_relaxed) || m_mfgRepeatHold) m_mfg.ResetHistory();
-        ResetMfgFrameAnalysis();
+        // Auto x1 also occurs on formats without decoded-frame analysis.
+        ResetMfgFrameAnalysis(autoMode && !routeChanged && !colorRouteChanged);
     }
     if (autoMode) {
         // Do not treat a speed change or seek as one enormous interpolation interval.
@@ -660,10 +765,19 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
            timestamp-m_mfgAutoLastPts>2500000) {
             m_mfgAutoEpoch=timestamp;
             m_mfgAutoLastPts=-1;
+            m_mfgOriginalPrime.reset();
         }
     }
+    mfg::PreviewTiming::Forecast forecast;
+    unsigned plannedAhead = 0;
     const auto timing = m_mfgRepeatTiming.Observe(m_mfgAutoLastPts, timestamp,
-        inputPeriod, repeats, timingEligible, autoMode ? m_mfgAutoEpoch : -1, refreshHz, maxMultiplier);
+        inputPeriod, repeats, timingEligible, autoMode ? m_mfgAutoEpoch : -1, refreshHz, maxMultiplier,
+        m_cadencePreview, &plannedAhead, reconstructing, decodedMean, &forecast);
+    if (plannedAhead && mfg::SourceCadenceTrace().Enabled()) {
+        // Effective = committed slot count, phase = source preview length.
+        mfg::SourceCadenceTrace().Record("cadence_preview", GetPreciseTick(), timestamp, -1,
+            0, plannedAhead, timing.slots, 0, timing.current, false, 0, S_OK);
+    }
     const unsigned targetSlots = !autoMode ? 0 : timing.slots ? timing.slots
         : mfg::AutoDisplaySlots(timing.Start(m_mfgAutoLastPts),timing.End(timestamp),m_mfgAutoEpoch,refreshHz);
     const unsigned proposed=autoMode
@@ -709,6 +823,20 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         m_mfgEffectiveMultiplier.store(effective, std::memory_order_relaxed);
     }
     m_mfgTargetSlots = targetSlots;
+    // Keep the source clock independent of the number of surfaces produced.
+    mfg::MotionPlan motion;
+    if (autoMode && timingEligible && m_completingSample && m_completedTarget &&
+        !projected && !m_pFilter->m_Stepping && m_pFilter->m_completedSegmentRate == 1.0 &&
+        !m_mfgLowMotionActive && !m_mfgRepeatHold && !routeChanged && !colorRouteChanged) {
+        motion = m_motionTimeline.Select(m_cadencePreview, forecast, timing, priorOriginalPts,
+            timestamp, m_mfgAutoEpoch, refreshHz, maxMultiplier, m_mfg.FlowOnly());
+        if (motion.count) {
+            effective = motion.multiplier;
+            m_mfgEffectiveMultiplier.store(effective, std::memory_order_relaxed);
+        }
+    } else {
+        m_motionTimeline.Reset();
+    }
     // The source snapshot excludes subtitles and OSD. Full-backbuffer
     // input needs a picture rect so black bars are excluded from estimation.
     std::optional<mfg::DepthInput> depth;
@@ -842,15 +970,17 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
     const bool traceGenerate = m_completingSample && m_completedTarget && mfg::SourceCadenceTrace().Enabled();
     const auto generateStart = traceGenerate ? int64_t(GetPreciseTick()) : 0;
     bool generated;
+    mfg::FrameGeometry geometry{sourcePicture, frameSource, displayPicture};
+    // Native input is SDR. Render sets the output color space before QueueMfg.
+    geometry.colorBuffersHDR = !nativeInput && m_pDXGISwapChain4 &&
+        m_currentSwapChainColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
     if (effective < 2) {
-        generated = m_mfg.CaptureOriginal(image, timestamp, batch, depth ? &*depth : nullptr);
+        generated = m_mfg.CaptureOriginal(image, timestamp, batch, depth ? &*depth : nullptr, geometry);
     } else {
-        mfg::FrameGeometry geometry{sourcePicture, frameSource, displayPicture};
-        // Native input is SDR. Render sets the output color space before QueueMfg.
-        geometry.colorBuffersHDR = !nativeInput && m_pDXGISwapChain4 &&
-            m_currentSwapChainColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
         bool primed = true;
-        if ((repeatBridge || resumeAfterSaving) && m_mfgOriginalPrime) {
+        // Fractional rates (e.g. 45 -> 60) need A even without a repeat or quiet interval.
+        if (m_mfgOriginalPrime && m_mfg.CanReplayOriginal(m_pDevice, image, *m_mfgOriginalPrime,
+                priorOriginalPts, geometry)) {
             // The original-only path did not update NGX. Restore the last
             // retained source only when interpolation is needed again.
             // Prime with the same camera as the upcoming pair. The anchor was
@@ -863,7 +993,9 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         }
         // Retry on a normal source interval, where a refusal cannot leave a
         // gap from an already bypassed repeat.
-        const unsigned requestedMultiplier = autoMode && !repeatBridge
+        if (motion.count && m_mfg.FlowOnly())
+            geometry.flowPhases = std::span<const float>(motion.alpha, motion.multiplier - 1);
+        const unsigned requestedMultiplier = !motion.count && autoMode && !repeatBridge
             ? std::min(std::max(effective, targetSlots), mfg::MaxMultiplier) : effective;
         geometry.differences = motionTiles.view ? &motionTiles : nullptr;
         generated = primed && m_mfg.Generate(m_pDevice, m_pDeviceContext, image,
@@ -874,7 +1006,7 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
             m_mfgEffectiveMultiplier.store(effective, std::memory_order_relaxed);
         }
     }
-    m_mfgOriginalPrime = checkFrames && effective < 2 && !m_mfgRepeatHold ? batch.original : nullptr;
+    m_mfgOriginalPrime = generated && autoMode && effective < 2 && !m_mfgRepeatHold ? batch.original : nullptr;
     const auto generateEnd = traceGenerate ? int64_t(GetPreciseTick()) : 0;
     if(!generated) {
         if (!RetireLegacyMfgForFallback()) StopMfg(false);
@@ -905,19 +1037,35 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
                 batch.serial, mfg::MaxGenerated, effective, batch.generated, 0, false,
                 m_mfgLostGenerated, S_OK, generateEnd - generateStart);
         }
+        // CaptureOnly deliberately clears NGX history. An original-only
+        // interval does not require the engine to report a previous endpoint.
+        const bool selected = motion.count && batch.current == timestamp &&
+            batch.generated + 1 == motion.multiplier &&
+            (batch.previous == priorOriginalPts || (motion.multiplier == 1 &&
+                motion.count == 1 && !motion.phase[0]));
+        if (motion.count && !selected) m_motionTimeline.Reset();
         const auto lost = m_completedGroups.Add(batch, qpc, stream, GetPreciseTicksPerSecond(),
             m_rtVideoDelay, refreshHz, nativeInput, m_mfg.BankCount(), autoMode,
-            DynamicSourceTimingEnabled(), repeatBridge, batchTiming, mfg::LiveFlowGroups::DeadlineMode::StreamTime);
+            DynamicSourceTimingEnabled(), repeatBridge, batchTiming, mfg::LiveFlowGroups::DeadlineMode::StreamTime,
+            {}, selected ? &motion : nullptr);
         m_completedStatsDrops.other += lost.generated;
         m_mfgLostGenerated += lost.generated;
         m_mfgSkipped += lost.generated;
         auto phases = m_completedGroups.TakeBufferedGroup();
         if (phases.empty()) return false;
+        // Check the actual capture source after tone/overlay substitution. The
+        // batch exclusively owns this target; generated phases use other slots.
+        const auto& endpoint = phases.back();
+        const bool capturedTarget = videoOnlyInput && !nativeInput && !postVsrInput && !projected &&
+            m_completedTarget->videoOnly && m_completedTarget->image.pTexture.p == image &&
+            m_completedTarget->pts == timestamp && batch.current == timestamp &&
+            endpoint.index == mfg::MaxGenerated && endpoint.serial == batch.serial &&
+            endpoint.timestamp == timestamp && endpoint.original == batch.original;
         // Even neutral startup/fallback frames are final; their generated
         // descendants must never get a separate colour/depth repaint.
         m_completedTarget->sourceColorFinal=true;
         m_completedBatches.push_back({std::move(*m_completedTarget), std::move(phases), videoOnlyInput,
-            postVsrInput ? m_mfgPostVsrGeneration : 0});
+            postVsrInput ? m_mfgPostVsrGeneration : 0, capturedTarget ? batch.serial : 0});
         m_completedTarget.reset();
         m_completedPresenter.Wake();
         return true;
@@ -1200,7 +1348,7 @@ HRESULT CDX11VideoProcessor::EnsureMfgPreparedTexture(ID3D11Texture2D* reference
 HRESULT CDX11VideoProcessor::RenderMfgVideo(const mfg::FrameSurface& surface, bool nativeInput, ID3D11Texture2D* target,
                                             REFERENCE_TIME timestamp, const CRect& targetPicture, bool videoOnlyInput,
                                             bool bypassUpscale, bool projected,
-                                            std::optional<uint64_t> postVsrGeneration) {
+                                            std::optional<uint64_t> postVsrGeneration, bool originalInTarget) {
     if(!surface.texture || !surface.view || !target) return E_POINTER;
     Tex2D_t texture;texture.pTexture=surface.texture;texture.pShaderResource=surface.view;
     surface.texture->GetDesc(&texture.desc);
@@ -1210,7 +1358,7 @@ HRESULT CDX11VideoProcessor::RenderMfgVideo(const mfg::FrameSurface& surface, bo
     if (videoOnlyInput && targetPicture == displayRect && sourceRect == displayRect &&
         texture.desc.Format == presentDesc.Format) {
         m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
-        m_pDeviceContext->CopyResource(target, surface.texture);
+        if (!originalInTarget) m_pDeviceContext->CopyResource(target, surface.texture);
         return S_OK;
     }
     if (nativeInput || videoOnlyInput) {

@@ -24,7 +24,24 @@
 	// Kept independent of Session so reducing to x1 does not lose cadence phase.
 	int64_t m_mfgAutoEpoch = -1;
 	int64_t m_mfgAutoLastPts = -1;
-	mfg::RepeatFrameTiming m_mfgRepeatTiming;
+	mfg::PreviewTiming m_mfgRepeatTiming;
+    mfg::MotionTimeline m_motionTimeline;
+    mfg::CadencePreview m_cadencePreview;
+    struct CadenceSample {
+        mfg::CadenceReadback readback;
+        mfg::CadencePreview::Original analysis;
+        REFERENCE_TIME pts = -1;
+        uintptr_t identity = 0;
+        uint64_t differenceTicket = 0;
+        bool mapped = false;
+    };
+    // Previous, current, four future samples and the producer awaiting admission.
+    std::array<CadenceSample, mfg::DecodedFrameDifference::PreviewCount> m_cadenceSamples{};
+    size_t m_cadenceNext = 0;
+    uint64_t m_cadenceEpoch = 0, m_cadenceSerial = 0;
+    RECT m_cadenceRect{};
+    void StageCadenceSample(IMediaSample* sample, REFERENCE_TIME pts, uint64_t epoch);
+    void PrepareCadencePreview(IMediaSample* sample, REFERENCE_TIME pts, uint64_t epoch);
 	mfg::Session m_mfg;
 	bool m_startupHasPicture = false;
 	bool m_extendedStartupPending = false;
@@ -33,6 +50,8 @@
     // RendererLock. Producer cuts may arrive ahead of older post-SR draws.
     std::deque<REFERENCE_TIME> m_postSrCuts;
 	std::atomic<unsigned> m_mfgPendingRepeats{0};
+    // RendererLock. After replacing B, C is mandatory even if classified as a repeat.
+    REFERENCE_TIME m_reconstructionEnd = -1;
 	bool m_useDepthSr = false;
 	bool m_useDepthMfg = false;
 	bool m_showMfgMotion = false;
@@ -52,7 +71,7 @@
 	bool m_mfgRepeatHold = false;
 	uint64_t m_mfgRepeatsBypassed = 0;
 	std::shared_ptr<mfg::OriginalSnapshot> m_mfgOriginalPrime;
-	void ResetMfgFrameAnalysis();
+	void ResetMfgFrameAnalysis(bool keepOriginalPrime = false);
 	bool MfgFrameAnalysisEligible() const;
 	std::wstring MfgFrameAnalysisStatus() const;
 	mfg::FrameQueue m_mfgQueue; // v7 A/B rollback
@@ -165,7 +184,7 @@
     HRESULT RenderMfgVideo(const mfg::FrameSurface& surface, bool nativeInput, ID3D11Texture2D* target,
                            REFERENCE_TIME timestamp, const CRect& targetPicture, bool videoOnlyInput,
                            bool bypassUpscale = false, bool projected = false,
-                           std::optional<uint64_t> postVsrGeneration = {});
+                           std::optional<uint64_t> postVsrGeneration = {}, bool originalInTarget = false);
     HRESULT FinishMfgPresent(ID3D11Texture2D* preparedVideo, REFERENCE_TIME timestamp, uint64_t serial,
                              bool completed = false, const CRect* pictureOverride = nullptr,
                              bool svdLutHandled = false, bool alreadyComposited = false,bool original = true);
@@ -219,15 +238,22 @@
         bool videoOnly = false;
         bool projected = false;
         bool presentRetried = false;
+        bool provisional = false;
+        REFERENCE_TIME retainedPts = -1;
         // Bypass legacy presenter analysis for both baked and deferred frames.
         std::shared_ptr<SceneFrame> sceneFrame;
         bool sourceColorFinal = false;
+        // One-shot decoded comparison, consumed by QueueMfg on a retained sample.
+        std::optional<mfg::FrameDifference> decodedDifference;
+        uint64_t differenceTicket = 0;
+        double decodedMean = -1;
     };
     struct CompletedBatch {
         CompletedFrame target;
         std::vector<mfg::QueuedFrame> phases;
         bool videoOnlyInput = false;
         uint64_t postVsrGeneration = 0;
+        uint64_t capturedTargetSerial = 0;
     };
     static constexpr REFERENCE_TIME CompletedLead = 2 * UNITS;
     static constexpr REFERENCE_TIME CompletedStartupLead = UNITS / 4;
@@ -287,8 +313,13 @@
     bool m_completingSample = false, m_completedFailed = false;
     bool CanBufferCompletedSample() const;
     bool CompletedFramesPending() const;
+    bool SkipCompletedRepeat(REFERENCE_TIME pts);
+    bool ExtendCompletedOriginal(REFERENCE_TIME pts);
+    bool TryBridgeOriginal(REFERENCE_TIME pts, REFERENCE_TIME period, double hz, unsigned limit,
+        mfg::FrameDifference difference, const mfg::DifferenceSummary& summary);
     bool LegacyFramesPending();
-    const char* CompletedAdmissionBlock(REFERENCE_TIME due, std::optional<uint64_t>& deferredFrameFence);
+    const char* CompletedAdmissionBlock(REFERENCE_TIME due, std::optional<uint64_t>& deferredFrameFence,
+                                        REFERENCE_TIME reserved = 0);
     const char* CompletedOverlapBlock(REFERENCE_TIME stream, REFERENCE_TIME margin, uint64_t completed,
                                       uint64_t committed, uint64_t nextFrameBytes) const;
     struct CompletedPoolUsage {
