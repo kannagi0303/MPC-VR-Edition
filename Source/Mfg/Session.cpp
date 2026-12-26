@@ -118,7 +118,7 @@ struct Session::Impl {
     ComPtr<ID3D12Fence> fence,inputFence,presentFence;
     ComPtr<ID3D11Fence> inputFence11,presentFence11;
     ComPtr<ID3DDeviceContextState> state;
-    ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> copy,luma,vectors;ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11VertexShader> vs;ComPtr<ID3D11PixelShader> copy,luma,vectors,nativePair;ComPtr<ID3D11Buffer> constants;
     // This buffer is private to this Impl; no other pass writes it. Retain
     // the last uploaded payload across context-state swaps and history resets.
     std::array<int,12> uploadedCopyParams{};
@@ -414,6 +414,12 @@ struct Session::Impl {
         code.Reset(); error.Reset();
         Check(edition::CompileFixedShader<MotionShaders,"Copy","ps_5_0">(&code,&error));
         Check(d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&copy));
+        code.Reset();
+        if (sourceW == w && sourceH == h && w <= 4096 && h <= 4096 &&
+            (format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM) &&
+            SUCCEEDED((edition::CompileFixedShader<MotionShaders,"NativeColorLuma","ps_5_0">(&code)))) {
+            d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&nativePair);
+        }
         code.Reset(); error.Reset();
         Check(edition::CompileFixedShader<MotionShaders,"MfgVectors","ps_5_0">(&code,&error));
         Check(d->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&vectors));
@@ -648,14 +654,20 @@ struct Session::Impl {
         UpdateCopyConstants(copyParams);
         ID3D11Buffer* cb=constants.Get();context->PSSetConstantBuffers(0,1,&cb);
         ID3D11ShaderResourceView* srvs[2]={bank.original->view.Get(),nullptr};context->PSSetShaderResources(0,2,srvs);
-        ID3D11RenderTargetView* target=bank.real.rtv.Get();context->OMSetRenderTargets(1,&target,nullptr);
-        context->PSSetShader(copy.Get(),nullptr,0);context->Draw(3,0);
+        // Keep scaled and 10-bit paths on the original quantize-then-read route.
+        ID3D11RenderTargetView* target=bank.real.rtv.Get();
+        ID3D11RenderTargetView* outputs[] = {target, flow.FrameTarget()};
+        const bool paired = nativePair && outputs[1];
+        context->OMSetRenderTargets(paired ? 2 : 1, outputs, nullptr);
+        context->PSSetShader(paired ? nativePair.Get() : copy.Get(),nullptr,0);context->Draw(3,0);
         context->OMSetRenderTargets(0,nullptr,nullptr);
         auto* active = letterbox.Draw(context.Get(), bank.real.srv.Get(), bank.activePicture, h, probeBars, resetPicture);
         context->RSSetViewports(1,&viewport);
-        srvs[0]=bank.real.srv.Get();context->PSSetShaderResources(0,2,srvs);
-        target=flow.FrameTarget();context->OMSetRenderTargets(1,&target,nullptr);
-        context->PSSetShader(luma.Get(),nullptr,0);context->Draw(3,0);
+        if (!paired) {
+            srvs[0]=bank.real.srv.Get();context->PSSetShaderResources(0,2,srvs);
+            target=flow.FrameTarget();context->OMSetRenderTargets(1,&target,nullptr);
+            context->PSSetShader(luma.Get(),nullptr,0);context->Draw(3,0);
+        }
         target=nullptr;context->OMSetRenderTargets(0,nullptr,nullptr);srvs[0]=nullptr;context->PSSetShaderResources(0,2,srvs);
         const bool hasFlow=flow.Execute();
         if(flow.LastExecuteFailed()) throw std::runtime_error("NVIDIA Optical Flow execution failed");

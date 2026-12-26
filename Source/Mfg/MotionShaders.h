@@ -26,6 +26,18 @@ float4 Copy(float4 p:SV_POSITION):SV_TARGET {
     return lerp(lerp(Frame.Load(int3(p00,0)),Frame.Load(int3(p10,0)),t.x),
                 lerp(Frame.Load(int3(p01,0)),Frame.Load(int3(p11,0)),t.x),t.y);
 }
+struct NativePair {
+    float4 color : SV_Target0;
+    float luma : SV_Target1;
+};
+// Native, point-aligned inputs only. The value loaded from the source
+// already has the destination precision (UNORM8 or FP16).
+NativePair NativeColorLuma(float4 p : SV_POSITION) {
+    NativePair result;
+    result.color = Frame.Load(int3(uint2(p.xy),0));
+    result.luma = dot(result.color.rgb,float3(.2126,.7152,.0722));
+    return result;
+}
 float2 Vectors(float4 p:SV_POSITION):SV_TARGET {
     return float2(Flow.Load(int3(uint2(p.xy)/grid,0)))/32.0;
 }

@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+// 64x64 scene grid followed by 16x16 staggered pairs, in CPU reader order.
+inline constexpr char SvdLutEvidenceShader[] = R"(
+Texture2D<float4> Picture : register(t0);
+float4 main(float4 position : SV_POSITION) : SV_TARGET {
+    uint2 p = uint2(position.xy);
+    if (p.y < 64) return Picture.Load(int3(4*p + 2, 0));
+    uint n = (p.y - 64)*64 + p.x;
+    uint2 cell = uint2((n/2)%16, n/32);
+    uint2 offset = (n & 1) ? uint2(12,4) : uint2(4,12);
+    return Picture.Load(int3(cell*16 + offset, 0));
+}
+)";
+
 // SVDLUT model preprocessing: explicit FP32 bilinear with half-pixel centers,
 // clamped to the selected picture, not the containing texture's black borders.
 inline constexpr char SvdLutThumbnailShader[] = R"(

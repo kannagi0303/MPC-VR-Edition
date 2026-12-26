@@ -2,16 +2,34 @@
 #pragma once
 #include "CadencePreview.h"
 #include <d3d11.h>
+#include <cstring>
 #include <wrl/client.h>
 
 namespace mfg {
 class CadenceReadback {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> staging_;
+    Microsoft::WRL::ComPtr<ID3D11Buffer> compact_;
+    bool packed_ = false;
     unsigned width_ = 0;
 public:
+    bool Pack(ID3D11Device* device, ID3D11DeviceContext* context, ID3D11Buffer* gpu) {
+        static_assert(LumaSketch::Columns == 128 && LumaSketch::Rows == 32);
+        if (!compact_) {
+            D3D11_BUFFER_DESC desc{};
+            desc.ByteWidth = 4096;
+            desc.Usage = D3D11_USAGE_STAGING;
+            desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            if (FAILED(device->CreateBuffer(&desc, nullptr, &compact_))) return false;
+        }
+        context->CopyResource(compact_.Get(), gpu);
+        packed_ = true;
+        return true;
+    }
+
     bool Submit(ID3D11Device* device, ID3D11DeviceContext* context,
                 ID3D11Texture2D* source, UINT slice, const RECT& r) {
         D3D11_TEXTURE2D_DESC desc{};
+        packed_ = false;
         source->GetDesc(&desc);
         if (desc.Format != DXGI_FORMAT_NV12 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
             slice >= desc.ArraySize || r.left < 0 || r.top < 0 ||
@@ -41,6 +59,12 @@ public:
 
     bool TryRead(ID3D11DeviceContext* context, LumaSketch& result) {
         D3D11_MAPPED_SUBRESOURCE map{};
+        if (packed_) {
+            if (FAILED(context->Map(compact_.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map))) return false;
+            std::memcpy(result.values.data(), map.pData, result.values.size());
+            context->Unmap(compact_.Get(), 0);
+            return true;
+        }
         if (!staging_ || FAILED(context->Map(staging_.Get(), 0, D3D11_MAP_READ,
                 D3D11_MAP_FLAG_DO_NOT_WAIT, &map))) return false;
         result = LumaSketch::Read(static_cast<const uint8_t*>(map.pData), map.RowPitch,

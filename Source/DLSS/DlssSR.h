@@ -29,8 +29,9 @@ public:
 	~CDlssSR();
 
 	Tex2D_t* Prepare(ID3D11Device1* device, UINT width, UINT height, UINT outputWidth, UINT outputHeight, bool background);
+	bool CanPairNativeInput() const;
 	Tex2D_t* Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame, ID3D11ShaderResourceView* cleanSource,
-		const DepthPhase* phase = nullptr, bool knownCut = false);
+		const DepthPhase* phase = nullptr, bool knownCut = false, ID3D11ShaderResourceView* nativeInput = nullptr);
 	bool Preparing() const;
 	void ResetHistory();
 	void Reset();
