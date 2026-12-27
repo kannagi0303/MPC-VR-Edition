@@ -46,6 +46,7 @@ void CDX11VideoProcessor::CaptureSceneDepth(SceneFrame& frame, const Tex2D_t& so
             if (pool.size() < 128) pool.push_back(fresh);
             output = std::move(fresh);
         }
+        output->lastCaptureTick = GetTickCount64();
         m_pDeviceContext->CopyResource(output->texture, texture);
     };
     snapshot(estimate.view, frame.depth);
@@ -85,7 +86,18 @@ HRESULT CDX11VideoProcessor::DrawSceneGrade(const CompletedFrame& frame, ID3D11T
 
     const auto& input = frame.image.desc;
     const Tex2D_t* source = &frame.image;
-    if (frame.picture != picture || input.Width != d.Width || input.Height != d.Height) {
+    const CRect inputBounds(0, 0, input.Width, input.Height);
+    const bool translated = frame.videoOnly && !frame.projected && !geometryChanging &&
+        frame.picture == inputBounds && picture == visible && picture != area &&
+        picture.Size() == inputBounds.Size() && input.Format == d.Format &&
+        input.SampleDesc.Count == 1 && d.SampleDesc.Count == 1;
+    if (translated) {
+        // Keep output coordinates for dithering. Only the source load moves.
+        CComPtr<ID3D11RenderTargetView> view;
+        if (FAILED(m_pDevice->CreateRenderTargetView(target, nullptr, &view))) return S_FALSE;
+        const float black[4] = {0, 0, 0, 1};
+        m_pDeviceContext->ClearRenderTargetView(view, black);
+    } else if (frame.picture != picture || input.Width != d.Width || input.Height != d.Height) {
         // The fused shader loads pixels at destination coordinates. Resize or
         // letterbox once, using the existing scratch, only when geometry differs.
         if (FAILED(EnsureSvdLutPicture(d.Format, d.Width, d.Height))) return S_FALSE;
@@ -117,8 +129,11 @@ HRESULT CDX11VideoProcessor::DrawSceneGrade(const CompletedFrame& frame, ID3D11T
     a.shot.locked = a.shot.activation = frame.pts;
     a.uploadedPts = INVALID_TIME;
     a.allowDraw = grade.active;
-    if (!perceptual) return DrawAdaptiveTone(*source, target, area, area, frame.pts, &visible);
-    const auto hr = ApplyPerceptual(*source, target, area, visible, CPoint(0, 0), frame.pts,
+    const CRect& dst = translated ? picture : area;
+    const CRect& src = translated ? inputBounds : area;
+    if (!perceptual) return DrawAdaptiveTone(*source, target, src, dst, frame.pts, &visible);
+    const CPoint offset(src.left - dst.left, src.top - dst.top);
+    const auto hr = ApplyPerceptual(*source, target, dst, visible, offset, frame.pts,
         useLut ? 2 : 0, grade.lut, grade.tone, useLut, blend, depthAligned, scene.get());
     m_svdLutRawTest.active = useLut && hr == S_OK;
     if (m_svdLutRawTest.active && m_svdLutRawTest.activationPts == INVALID_TIME)

@@ -6,6 +6,7 @@
 #include "Edition/ResourceIds.h"
 #include "StartupMarkBytecode.h"
 #include "PlaybackBadgesBytecode.h"
+#include "BadgeExposureBytecode.h"
 #include <memory>
 #include <new>
 
@@ -78,6 +79,29 @@ LONG CDX11VideoProcessor::DrawStartupMark(ID3D11Texture2D* target, unsigned run,
     return DrawMark(target, elapsed, nullptr);
 }
 
+void CDX11VideoProcessor::UpdateBadgeExposure(const edition::osd::Page& page, uint64_t elapsed, float peak)
+{
+    auto& bg = m_badgeBackdrop;
+    if (!bg.meter) return;
+    const bool reset = bg.corner != page.corner || bg.pageStart != page.start || elapsed < bg.sampleMs;
+    if (!reset && elapsed == bg.sampleMs) return; // paused redraw
+    const float dt = reset ? 0.f : (std::min)(.1f, float(elapsed-bg.sampleMs)*.001f);
+    const float meter[16]{float(page.Count()), peak, dt, reset ? 1.f : 0.f};
+    auto& mark = m_badgeMark;
+    m_pDeviceContext->UpdateSubresource(mark.constants, 0, nullptr, meter, 0, 0);
+    const unsigned next = 1-bg.current;
+    ID3D11ShaderResourceView* history = reset ? nullptr : bg.exposureView[bg.current].p;
+    m_pDeviceContext->PSSetShaderResources(1,1,&history);
+    D3D11_VIEWPORT vp{0,0,meter[0],1,0,1};
+    TextureBlt11(m_pDeviceContext, bg.exposureTarget[next], vp, m_pVSimpleInputLayout,
+        m_pVS_Simple, bg.meter, bg.view, mark.sampler, mark.constants, m_pVertexBuffer, nullptr);
+    m_pDeviceContext->OMSetRenderTargets(0,nullptr,nullptr);
+    bg.current = next;
+    bg.corner = page.corner;
+    bg.pageStart = page.start;
+    bg.sampleMs = elapsed;
+}
+
 LONG CDX11VideoProcessor::DrawMark(ID3D11Texture2D* target, uint64_t elapsed, const edition::osd::Page* page)
 {
     auto& mark = page ? m_badgeMark : m_startupMark;
@@ -134,13 +158,28 @@ LONG CDX11VideoProcessor::DrawMark(ID3D11Texture2D* target, uint64_t elapsed, co
                 if (SUCCEEDED(m_pDevice->CreateTexture2D(&region, nullptr, &bg.texture)) &&
                     FAILED(m_pDevice->CreateShaderResourceView(bg.texture, nullptr, &bg.view)))
                     bg.texture.Release();
+                // Keep adaptation optional. No staging resources or CPU readback.
+                region.Width = 3;
+                region.Height = 1;
+                region.Format = DXGI_FORMAT_R16_FLOAT;
+                region.BindFlags |= D3D11_BIND_RENDER_TARGET;
+                for (unsigned i=0; bg.view && i<2; ++i) {
+                    CComPtr<ID3D11Texture2D> strip;
+                    if (FAILED(m_pDevice->CreateTexture2D(&region,nullptr,&strip)) ||
+                        FAILED(m_pDevice->CreateRenderTargetView(strip,nullptr,&bg.exposureTarget[i])) ||
+                        FAILED(m_pDevice->CreateShaderResourceView(strip,nullptr,&bg.exposureView[i]))) break;
+                }
+                if (bg.exposureView[1])
+                    m_pDevice->CreatePixelShader(BadgeExposurePS,sizeof(BadgeExposurePS),nullptr,&bg.meter);
             }
             if (bg.view) {
                 const D3D11_BOX box{left,top,0,left+width,top+height,1};
                 m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
                 m_pDeviceContext->CopySubresourceRegion(bg.texture,0,0,0,0,target,0,&box);
-                ID3D11ShaderResourceView* snapshot = bg.view;
-                m_pDeviceContext->PSSetShaderResources(1,1,&snapshot);
+                m_pDeviceContext->RSSetState(nullptr);
+                UpdateBadgeExposure(*page,elapsed,params[2]);
+                ID3D11ShaderResourceView* snapshot[]{bg.view, bg.meter ? bg.exposureView[bg.current].p : nullptr};
+                m_pDeviceContext->PSSetShaderResources(1,2,snapshot);
                 params[3] = float(page->Count());
             }
         }
@@ -154,8 +193,8 @@ LONG CDX11VideoProcessor::DrawMark(ID3D11Texture2D* target, uint64_t elapsed, co
     m_pDeviceContext->OMSetBlendState(nullptr, nullptr, D3D11_DEFAULT_SAMPLE_MASK);
     m_pDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
     if (page && params[3] > 0) {
-        ID3D11ShaderResourceView* empty = nullptr;
-        m_pDeviceContext->PSSetShaderResources(1,1,&empty);
+        ID3D11ShaderResourceView* empty[2]{};
+        m_pDeviceContext->PSSetShaderResources(1,2,empty);
     }
     // Statistics are anchored at the top. Never push them below a bottom badge.
     return bottom ? 0 : LONG(top + height);

@@ -48,6 +48,7 @@ public:
     ID3D11ShaderResourceView* View(unsigned slot) const;
     bool Submit(ID3D11DeviceContext1* context, Result frame, unsigned bank);
     bool Take(Result& result);
+    bool WaitForPublication(HANDLE cancelEvent, DWORD timeoutMs) const;
 
 private:
     struct Impl;

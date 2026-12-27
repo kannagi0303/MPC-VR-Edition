@@ -376,7 +376,7 @@ void CDepth::AwaitOriginal(int64_t pts, int64_t duration, HANDLE cancelEvent)
         // this wait through the existing playback cancellation event.
         const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
             deadline - std::chrono::steady_clock::now()).count();
-        if (remaining <= 0 || WaitForSingleObject(cancelEvent, 1) != WAIT_TIMEOUT) break;
+        if (remaining <= 0 || !m_gpu.WaitForPublication(cancelEvent, static_cast<DWORD>(remaining))) break;
         PollCompleted();
     }
     PollCompleted();

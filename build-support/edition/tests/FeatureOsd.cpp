@@ -36,7 +36,7 @@ void TestFeatureOsd() {
             const auto t=5000+i*Sequence::PageMs;
             auto p=seq.Next(t,1);
             if (p.first.kind==Kind::None) break;
-            assert(p.start==t && seq.Next(t+2799,3).start==t);
+            assert(p.start==t && seq.Next(t+Sequence::PageMs-1,3).start==t);
             unsigned used=0;
             for(auto b:{p.first,p.second,p.third}) if(b.kind!=Kind::None) {
                 assert(!(shown&Bit(b.kind)));
@@ -45,7 +45,7 @@ void TestFeatureOsd() {
             assert(used==p.Count());
         }
         assert(shown==expected);
-        assert(seq.Next(13400,2).first.kind==Kind::None);
+        assert(seq.Next(5000+3*Sequence::PageMs,2).first.kind==Kind::None);
         assert(seq.Next(30000,4).first.kind==Kind::None);
     }
     std::cout<<"PASS FeatureOsd: 128 combinations, dimensions, cadence and single display\n";

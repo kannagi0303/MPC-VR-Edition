@@ -201,6 +201,7 @@
         edition::adaptive_tone::Shot learner;
     };
     struct SceneSnapshot {
+        ULONGLONG lastCaptureTick = 0;
         CComPtr<ID3D11Texture2D> texture;
         CComPtr<ID3D11ShaderResourceView> view;
         D3D11_TEXTURE2D_DESC desc{};
@@ -390,9 +391,15 @@
     struct BadgeBackdrop {
         CComPtr<ID3D11Texture2D> texture;
         CComPtr<ID3D11ShaderResourceView> view;
+        CComPtr<ID3D11PixelShader> meter;
+        CComPtr<ID3D11RenderTargetView> exposureTarget[2];
+        CComPtr<ID3D11ShaderResourceView> exposureView[2];
+        unsigned current = 0, corner = 0;
+        uint64_t pageStart = 0, sampleMs = 0;
         UINT width=0, height=0;
         DXGI_FORMAT format=DXGI_FORMAT_UNKNOWN;
     } m_badgeBackdrop;
+    void UpdateBadgeExposure(const edition::osd::Page& page, uint64_t elapsed, float peak);
     unsigned m_startupMarkRun = ~0u;
     uint64_t m_startupMarkStart = 0;
     bool m_startupMarkDone = true;
@@ -402,6 +409,8 @@
     std::mutex m_featureStatusMutex;
     edition::osd::Sequence m_badgeSequence;
     unsigned m_featureStatusOsdRun = ~0u;
+    unsigned m_markPlaybackRun = 0;
+    uint64_t m_markTick = 0, m_markTime = 0;
     void PlanPlaybackBadges();
     LONG DrawFeatureStatus(ID3D11Texture2D* target);
     LONG m_statsFeatureOffset = 0;

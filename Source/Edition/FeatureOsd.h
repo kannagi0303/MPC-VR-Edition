@@ -52,7 +52,8 @@ class Sequence {
     uint64_t epoch=0;
     bool started=false;
 public:
-    static constexpr unsigned PageMs=2800;
+    // PlaybackBadges.hlsl: 500 ms entrance, 2700 ms readable, 500 ms exit.
+    static constexpr unsigned PageMs=3700;
     void Plan(const std::array<Badge,7>& predicted) {
         *this={};
         unsigned seen=0;

@@ -23,7 +23,7 @@ struct Rect { LONG w=1280,h=720; LONG Width()const{return w;} LONG Height()const
 struct ID3D11Texture2D {};
 struct Filter {
     int m_filterState=State_Running;bool m_bFlushing=false;
-    std::atomic<unsigned> m_featureOsdRun{1};
+    std::atomic<unsigned> m_featureOsdRun{1},m_featureStatusPlaybackRun{1};
     std::atomic<int> m_videoEnhancement{0},m_adaptiveTone{0},m_memoryColor{0},m_skinTone{0};
 };
 struct Mfg {bool flow=false;bool FlowOnly()const{return flow;}bool fail=false;unsigned cap=4;bool Failed()const{return fail;}unsigned MaxAvailableMultiplier()const{return cap;}};
@@ -33,7 +33,8 @@ struct CDX11VideoProcessor {
     std::atomic<unsigned> m_badgePosition{1},m_mfgMultiplier{7};
     std::mutex m_featureStatusMutex;
     edition::osd::Sequence m_badgeSequence;
-    unsigned m_featureStatusOsdRun=~0u;
+    unsigned m_featureStatusOsdRun=~0u,m_markPlaybackRun=0;
+    uint64_t m_markTick=0,m_markTime=0;
     struct Backdrop{unsigned width=0;}m_badgeBackdrop;
     int m_iVPSuperRes=SUPERRES_DLSS_SR,m_VendorId=PCIV_NVIDIA,m_currentSwapChainColorSpace=0;
     bool m_bVPUseRTXVideoHDR=false,m_pPSHalfOUtoInterlace=false,m_jvrFlatView=false,m_bVPUseSuperRes=false;
@@ -62,14 +63,15 @@ void Exercise() {
     p.m_dRefreshPeriodMs=1000./144;
     p.m_mfg.flow=true;
     p.m_badgePosition=4;
-    assert(at(7799)==100 && p.page.second.target==60 && p.page.corner==4);
-    assert(at(7800)==100 && p.page.first.kind==Kind::Memory && p.page.second.kind==Kind::Color &&
+    assert(at(8699)==100 && p.page.second.target==60 && p.page.corner==4);
+    assert(at(8700)==100 && p.page.first.kind==Kind::Memory && p.page.second.kind==Kind::Color &&
         p.page.third.kind==Kind::Skin);
     p.filter.m_filterState=State_Paused;
-    assert(!at(7900));
+    assert(at(8800)==100 && p.page.start==8700);
+    ++p.filter.m_featureStatusPlaybackRun;
     p.filter.m_filterState=State_Running;
-    assert(at(8000)==100 && p.page.start==7800);
-    assert(!at(10600));
+    assert(at(8900)==100 && p.page.start==8700);
+    assert(!at(12600));
     p.m_jvrFlatView=true;
     assert(!at(13000)); // no late activation
     ++p.filter.m_featureOsdRun;

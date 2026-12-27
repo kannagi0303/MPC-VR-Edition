@@ -98,15 +98,19 @@ void Compare(uint3 group : SV_GroupID, uint index : SV_GroupIndex)
     }
     measures[index] = metrics;
     GroupMemoryBarrierWithGroupSync();
-    for (uint stride = 8; stride > 0; stride /= 2) {
-        if ((index & 15) < stride) measures[index] += measures[index + stride];
-        GroupMemoryBarrierWithGroupSync();
+    // Four independent 16-lane tiles. Keep both barriers uniform, including
+    // partial tiles. Each writer owns its column, so no wave-size assumption.
+    if ((index & 15) < 4) {
+        measures[index] = (metrics + measures[index + 4]) +
+                          (measures[index + 8] + measures[index + 12]);
     }
+    GroupMemoryBarrierWithGroupSync();
     uint2 tileSize = (extent + 7) / 8;
     if ((index & 15) == 0 && all(tile < tileSize)) {
         // Even a full 16x16 window has a sum of at most 65,280.
         // Each counter therefore fits in 16 bits when four tiles are added.
-        uint4 totals = measures[index];
+        uint4 totals = (measures[index] + measures[index + 1]) +
+                       (measures[index + 2] + measures[index + 3]);
         tilesWrite[tile.y * tileSize.x + tile.x] = totals.xz | (totals.yw << 16);
     }
 }
@@ -317,6 +321,36 @@ FrameDifference CompareCpuNv12(const BYTE* previous, const BYTE* current, size_t
     return ClassifyDifference(metrics, pixels, largestTileSum, largestTileOver16, measureLowMotion);
 }
 
+// Sketch and comparisons for one picture share b0. Restore even on the
+// first picture, where there is no adjacent pair and no explicit flush.
+class AnalysisBatch final {
+    ID3D11DeviceContext1* context_;
+    Microsoft::WRL::ComPtr<ID3DDeviceContextState> saved_;
+public:
+    AnalysisBatch(ID3D11DeviceContext1* context, ID3DDeviceContextState* state,
+                  ID3D11Buffer* area, const RECT& visible, bool enabled = true)
+        : context_(enabled ? context : nullptr)
+    {
+        if (!context_) return;
+        const UINT rect[] = {UINT(visible.left), UINT(visible.top),
+            UINT(visible.right - visible.left), UINT(visible.bottom - visible.top)};
+        context_->SwapDeviceContextState(state, &saved_);
+        context_->UpdateSubresource(area, 0, nullptr, rect, 0, 0);
+        context_->CSSetConstantBuffers(0, 1, &area);
+    }
+
+    AnalysisBatch(const AnalysisBatch&) = delete;
+    AnalysisBatch& operator=(const AnalysisBatch&) = delete;
+    ~AnalysisBatch() { Restore(); }
+
+    void Restore()
+    {
+        if (!context_) return;
+        context_->SwapDeviceContextState(saved_.Get(), nullptr);
+        context_ = nullptr;
+    }
+};
+
 } // namespace
 
 bool DecodedFrameDifference::Initialize(ID3D11Device1* device, const D3D11_TEXTURE2D_DESC& source)
@@ -424,6 +458,7 @@ bool DecodedFrameDifference::AllocateComparison(Comparison& target)
     return true;
 }
 
+// Requires an active AnalysisBatch for b.visible.
 void DecodedFrameDifference::Dispatch(ID3D11DeviceContext1* context, const Picture& a, const Picture& b,
                                       Comparison& pair)
 {
@@ -431,22 +466,17 @@ void DecodedFrameDifference::Dispatch(ID3D11DeviceContext1* context, const Pictu
     pair.previous = a.pts;
     pair.anchor = a.ticket;
     pair.mapped = false;
-    const UINT rect[] = {UINT(visible.left), UINT(visible.top),
-        UINT(visible.right - visible.left), UINT(visible.bottom - visible.top)};
-    ComPtr<ID3DDeviceContextState> saved;
-    context->SwapDeviceContextState(state_.Get(), &saved);
-    context->UpdateSubresource(area_.Get(), 0, nullptr, rect, 0, 0);
+    const UINT width = UINT(visible.right - visible.left);
+    const UINT height = UINT(visible.bottom - visible.top);
     const UINT zero[4]{};
     context->ClearUnorderedAccessViewUint(resultView_.Get(), zero);
     ID3D11ShaderResourceView* inputs[] = {a.luma.Get(), a.chroma.Get(),
                                          b.luma.Get(), b.chroma.Get(), nullptr};
-    ID3D11Buffer* area = area_.Get();
     ID3D11UnorderedAccessView* outputs[] = {pair.write.Get(), nullptr};
     context->CSSetShader(compare_.Get(), nullptr, 0);
-    context->CSSetConstantBuffers(0, 1, &area);
     context->CSSetShaderResources(0, 5, inputs);
     context->CSSetUnorderedAccessViews(0, 2, outputs, nullptr);
-    context->Dispatch((rect[2] + 15) / 16, (rect[3] + 15) / 16, 1);
+    context->Dispatch((width + 15) / 16, (height + 15) / 16, 1);
 
     outputs[0] = nullptr;
     outputs[1] = resultView_.Get();
@@ -454,7 +484,7 @@ void DecodedFrameDifference::Dispatch(ID3D11DeviceContext1* context, const Pictu
     ID3D11ShaderResourceView* tiles = pair.read.Get();
     context->CSSetShaderResources(4, 1, &tiles);
     context->CSSetShader(reduce_.Get(), nullptr, 0);
-    context->Dispatch((rect[2] + 63) / 64, (rect[3] + 63) / 64, 1);
+    context->Dispatch((width + 63) / 64, (height + 63) / 64, 1);
 
     ID3D11ShaderResourceView* empty[5]{};
     ID3D11UnorderedAccessView* noOutputs[2]{};
@@ -463,7 +493,6 @@ void DecodedFrameDifference::Dispatch(ID3D11DeviceContext1* context, const Pictu
     context->CopyResource(pair.readback.Get(), result_.Get());
     pair.fence = ++fenceValue_;
     if (fence_ && FAILED(fenceContext_->Signal(fence_.Get(), pair.fence))) fence_.Reset();
-    context->SwapDeviceContextState(saved.Get(), nullptr);
 }
 
 void DecodedFrameDifference::ClearPreview()
@@ -525,15 +554,11 @@ uint64_t DecodedFrameDifference::Stage(ID3D11Device1* device, ID3D11DeviceContex
     if (!c.texture && !AllocatePicture(c)) return 0;
     const D3D11_BOX box{0, 0, 0, w, h, 1};
     context->CopySubresourceRegion(c.texture.Get(), 0, 0, 0, 0, source, slice, &box);
+    const bool compact = sketch && sketchView_ && visible.right-visible.left >= 8 && visible.bottom-visible.top >= 64;
+    AnalysisBatch batch(context, state_.Get(), area_.Get(), visible, compact || b.ticket);
     if (sketch) {
         bool packed = false;
-        if (sketchView_ && visible.right-visible.left >= 8 && visible.bottom-visible.top >= 64) {
-            const UINT rect[] = {UINT(visible.left), UINT(visible.top),
-                UINT(visible.right-visible.left), UINT(visible.bottom-visible.top)};
-            ComPtr<ID3DDeviceContextState> saved;
-            context->SwapDeviceContextState(state_.Get(), &saved);
-            context->UpdateSubresource(area_.Get(), 0, nullptr, rect, 0, 0);
-            context->CSSetConstantBuffers(0, 1, area_.GetAddressOf());
+        if (compact) {
             context->CSSetShaderResources(2, 1, c.luma.GetAddressOf());
             context->CSSetUnorderedAccessViews(2, 1, sketchView_.GetAddressOf(), nullptr);
             context->CSSetShader(sketch_.Get(), nullptr, 0);
@@ -542,7 +567,6 @@ uint64_t DecodedFrameDifference::Stage(ID3D11Device1* device, ID3D11DeviceContex
             ID3D11ShaderResourceView* empty = nullptr;
             context->CSSetUnorderedAccessViews(2, 1, &none, nullptr);
             context->CSSetShaderResources(2, 1, &empty);
-            context->SwapDeviceContextState(saved.Get(), nullptr);
             packed = sketch->Pack(device, context, sketchBuffer_.Get());
         }
         if (!packed && !sketch->Submit(device, context, source, slice, visible)) *sketch = {};
@@ -568,6 +592,7 @@ uint64_t DecodedFrameDifference::Stage(ID3D11Device1* device, ID3D11DeviceContex
         issue(a, slot.across);
     }
     issue(b, slot.adjacent);
+    batch.Restore();
     // No CPU wait. Submit both comparisons together, including the last pair
     // before a short queue or end of stream.
     context->Flush();
@@ -657,7 +682,10 @@ void DecodedFrameDifference::Submit(ID3D11Device1* device, ID3D11DeviceContext1*
             previousPts_ = pts;
             return;
         }
-        Dispatch(context, previous_, current_, active_);
+        {
+            AnalysisBatch batch(context, state_.Get(), area_.Get(), visible);
+            Dispatch(context, previous_, current_, active_);
+        }
         pending_ = true;
         // Let the readback overlap the rest of frame processing.
         context->Flush();

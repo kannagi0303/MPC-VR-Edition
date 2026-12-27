@@ -126,80 +126,73 @@ float4 lettering(float2 p, float4 badge, float title, float value) {
     return float4(gold,1)*(valueLine(p-float2(0,27+6*(1-value)),badge)*value);
 }
 
-// Thick profile adapted from gpui-vitra shaders/glass.wgsl (75b76fa).
 // All optical distances are in the same logical coordinates as the artwork.
 Texture2D<float4> Back : register(t1);
-float heightAt(float t) {
-    float x=1-t;
-    return sqrt(sqrt(saturate(1-x*x*x*x)));
-}
-float2 ring(float t,float bezel,float limit) {
-    float h=heightAt(t), thick=bezel*1.95;
-    float slope=(heightAt(min(t+.001,1))-h)*1000*thick/bezel;
-    float st=slope*rsqrt(1+slope*slope)/1.62;
-    float bend=h*thick*(slope-st*rsqrt(1-st*st));
-    float x=1-t;
-    return float2(limit*tanh(min(bend/limit,8)),floor(255-48*x*x*x)/255);
-}
-// Segment boundaries follow the thick lens profile, with an eight-unit bezel.
-float2 optics(float t) {
-    float2 e=t<.05?float2(0,.05):t<.15?float2(.05,.15):t<.25?float2(.15,.25):
-       t<.36?float2(.25,.36):t<.48?float2(.36,.48):t<.66?float2(.48,.66):
-       t<.84?float2(.66,.84):float2(.84,1);
-    return lerp(ring(e.x,8,51.6),ring(e.y,8,51.6),saturate((t-e.x)/(e.y-e.x)));
-}
+Texture2D<float> Exposure : register(t2);
+static const float bezelWidth=9.5;
 
 float4 main(float4 pos:SV_POSITION,float2 uv:TEXCOORD):SV_TARGET {
     float2 canvas=float2(abs(panelCount)*280,100);
     float2 xy=uv*canvas;
     float idx=floor(xy.x/280);
     float4 badge=idx==0 ? firstBadge : idx==1 ? secondBadge : thirdBadge;
-    float t=timeSec;
-    float turn=smoothstep(0,.50,t)*(1-smoothstep(2.43,2.8,t));
-    if (turn<=0) return float4(0,0,0,1);
-
-    // Inverse perspective about the top edge. Forward-project the refracted
-    // point back into the snapshot, never offsetting the text or icon.
-    float2 a=xy-float2(idx*280+139.5,7);
-    float sn,cs;
-    sincos((1-turn)*1.57079633,sn,cs);
-    float den=cs-a.y*sn/460;
-    if(den<=0||a.y<-.5)return float4(0,0,0,1);
-    float y=a.y/den;
-    float z=1+y*sn/460;
-    float2 p=float2(a.x*z,y-43);
-    float radius=4;
-    float2 v=abs(p)-float2(133.5,43)+radius;
+    // Stretch only the fully legible interval. Reflections use the full page clock.
+    float t=timeSec-clamp(timeSec-.5,0,.9);
+    // A stationary glass edge opens around the center line. The lettering
+    // stays at its native size, with the optical rim following the aperture.
+    float openAmount=smoothstep(0,.44,t)*(1-smoothstep(2.48,2.8,t));
+    if (openAmount<=0) return float4(0,0,0,1);
+    float2 p=xy-float2(idx*280+139.5,50);
+    float2 halfSize=lerp(float2(104,1),float2(133.5,43),openAmount);
+    float radius=min(19.0,halfSize.y);
+    float2 v=abs(p)-halfSize+radius;
     float2 ext=max(v,0);
     float depth=radius-length(ext)-min(0,max(v.x,v.y));
-    float aa=pixelSize*z*(v.y>v.x?z/max(.05,cs):1);
+    float aa=pixelSize;
     float mask=saturate(depth/aa+.5);
     if(mask<=0)return float4(0,0,0,1);
     float2 normal=any(v>0)?sign(p)*ext/max(length(ext),.0001):(v.x>v.y?float2(sign(p.x),0):float2(0,sign(p.y)));
-    float2 ray=float2(0,1);
-    if(depth<8 && panelCount>0)ray=optics(saturate(depth/8));
-    float2 bent=clamp(p-normal*ray.x,float2(-133,-42.5),float2(133,42.5));
-    float2 warped=float2(bent.x,(bent.y+43)*cs)/(1+(bent.y+43)*sn/460);
-    float opacity=turn*turn*(3-2*turn);
-    float glint=(p.y-85*turn+44+.10*p.x)/13;
-    float3 tint=float3(9,15,24)/255+.077*(1-smoothstep(-43,43,p.y));
-    float shine=.16*sn*exp(-glint*glint);
-    float rim=(1-smoothstep(.08,1.15,depth/aa))*(.30-.17*normal.y);
+    float opacity=smoothstep(0,.85,openAmount);
+    float glint=(p.x+.47*p.y-lerp(-182,182,smoothstep(0,3.7,timeSec)))/43;
+    float sweep=exp(-glint*glint);
+    float3 tint=float3(12,21,34)/255+.095*(1-smoothstep(-43,43,p.y));
+    float bevel=min(bezelWidth,halfSize.y*.4);
+    float edge=saturate(1-depth/bevel);
+    float facing=dot(normal,float2(-.6,-.8));
+    // Resolve the bright lip and its dark inner cut in screen pixels.
+    float d=depth/max(aa,.64);
+    float rim=(1-smoothstep(.48,1.35,d))*(.30+.59*saturate(facing+.18));
+    float cut=1-smoothstep(.22,1.05,abs(d-1.82));
+    float bounce=(1-smoothstep(.1,1.05,abs(d-3.12)))*saturate(-facing);
+    float shine=.04*sweep+.26*bounce+.28*rim*sweep;
     // Premultiplied overlay. Only the rim needs a background fetch. The
     // center uses destination blending, preserving the original video.
     float4 pane=0;
-    if (ray.x>0) {
-        float3 scene=Back.SampleLevel(LinearClamp,uv+(warped-a)/canvas,0).rgb;
-        pane=float4(scene*ray.y,1)*opacity;
+    if (edge>0 && panelCount>0) {
+        // A single reversed strip meets the undistorted image at the inner
+        // edge. Bound the bend and spread corner rays to avoid pinched streaks.
+        float bend=bevel*edge*(1.92+.28*edge);
+        float2 direction=lerp(normal,p/halfSize,.46);
+        float2 offset=direction*bend;
+        float3 scene=Back.SampleLevel(LinearClamp,uv-offset/canvas,0).rgb;
+        pane=float4(scene,1)*opacity*smoothstep(.16,.87,openAmount);
     }
-    pane=lerp(pane,float4(tint*peak,1),.68*opacity);
-    pane=lerp(pane,float4(float3(.95,.98,1)*peak,1),opacity*(shine+rim));
+    float bright=panelCount>0 ? Exposure.Load(int3((int)idx,0,0)) : 1;
+    float shadeAlpha=lerp(.45+.31*bright,.21,smoothstep(.54,.94,edge));
+    pane=lerp(pane,float4(tint*peak,1),shadeAlpha*opacity);
+    pane=lerp(pane,float4(.015,.023,.034,1),.52*cut*opacity);
+    pane=lerp(pane,float4(float3(.95,.98,1)*peak,1),opacity*saturate(shine+rim));
     float2 q=p+float2(139.5,50);
     float title=smoothstep(.25,.45,t)*(1-smoothstep(2.36,2.52,t));
     float value=smoothstep(.32,.5,t)*(1-smoothstep(2.30,2.46,t));
     float phase=.85*min(t/.5,saturate((2.77-t)/.42));
     float4 ink=q.x<74?icon((q-float2(21,25))/.346,badge,phase):lettering(q-float2(94,22),badge,title,value);
-    ink*=smoothstep(.16,.72,turn);
+    ink*=smoothstep(.57,.96,openAmount);
+    // Keep the fine lettering legible without darkening the whole pane.
+    float2 shade=q-float2(.45,1.15)*pixelSize;
+    float shadow=shade.x<74?icon((shade-float2(21,25))/.346,badge,phase).a:
+        lettering(shade-float2(94,22),badge,title,value).a;
+    pane=lerp(pane,float4(0,0,0,1),.58*shadow*smoothstep(.57,.96,openAmount));
     float4 result=mask*(float4(ink.rgb*peak,ink.a)+pane*(1-ink.a));
     // Renderer uses ONE / SRC_ALPHA, i.e. inverse coverage.
     return float4(result.rgb,1-result.a);

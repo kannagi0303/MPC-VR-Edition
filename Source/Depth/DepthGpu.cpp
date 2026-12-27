@@ -124,6 +124,7 @@ struct CDepthGpu::Impl {
     std::array<ComPtr<ID3D11ShaderResourceView>, Slots> views;
     UINT descriptorSize = 0;
     HANDLE completeEvent = nullptr;
+    HANDLE publicationEvent = nullptr; // Single consumer, independent of the worker GPU fence.
 
     mutable std::mutex lock;
     std::condition_variable wake;
@@ -149,6 +150,7 @@ struct CDepthGpu::Impl {
             jobs.CancelPending();
         }
         wake.notify_one();
+        if (publicationEvent) SetEvent(publicationEvent);
     }
 
     ~Impl()
@@ -156,6 +158,7 @@ struct CDepthGpu::Impl {
         RequestStop();
         if (worker.joinable()) worker.join();
         if (completeEvent) CloseHandle(completeEvent);
+        if (publicationEvent) CloseHandle(publicationEvent);
     }
 
     ComPtr<ID3D12Resource> Buffer(UINT bytes, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES initial,
@@ -490,6 +493,7 @@ struct CDepthGpu::Impl {
                 std::lock_guard guard(lock);
                 jobs.Complete(done);
             }
+            if (publicationEvent) SetEvent(publicationEvent);
         }
     }
 
@@ -519,6 +523,7 @@ struct CDepthGpu::Impl {
                 state = State::Failed;
             }
         }
+        if (publicationEvent) SetEvent(publicationEvent);
         workerFinished.store(true, std::memory_order_release);
     }
 };
@@ -558,6 +563,7 @@ bool CDepthGpu::Start(ID3D11Device1* device, const std::filesystem::path& direct
             !std::filesystem::is_regular_file(directory / depthsplit::WeightFile, ec)) return false;
         m_impl = std::make_unique<Impl>();
         m_impl->device11 = device;
+        m_impl->publicationEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         m_impl->worker = std::thread([impl = m_impl.get(), directory, modelPath] { impl->Run(directory, modelPath); });
         return true;
     } catch (const std::exception&) {
@@ -655,6 +661,16 @@ bool CDepthGpu::Submit(ID3D11DeviceContext1* context, Result frame, unsigned ban
     m_impl->jobs.Submit({frame, serial, bank});
     m_impl->wake.notify_one();
     return true;
+}
+
+bool CDepthGpu::WaitForPublication(HANDLE cancelEvent, DWORD timeoutMs) const
+{
+    if (!m_impl || !cancelEvent || !timeoutMs) return false;
+    // Preserve bounded polling only if the notification handle could not be allocated.
+    if (!m_impl->publicationEvent) return WaitForSingleObject(cancelEvent, 1) == WAIT_TIMEOUT;
+    // Cancellation wins ties. Auto-reset retains a publication between Take and wait.
+    HANDLE events[] = {cancelEvent, m_impl->publicationEvent};
+    return WaitForMultipleObjects(2, events, FALSE, timeoutMs) == WAIT_OBJECT_0 + 1;
 }
 
 bool CDepthGpu::Take(Result& result)

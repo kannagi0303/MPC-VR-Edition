@@ -369,19 +369,37 @@ void CDX11VideoProcessor::RefreshCompletedMemoryBudget(uint64_t completed)
 {
     const auto tick = GetTickCount64();
     if (completed == UINT64_MAX || (m_completedBudgetTick && tick - m_completedBudgetTick < 250)) return;
-    m_completedBudgetTick = tick;
-    m_completedByteLimit = 256 * MiB;
+    constexpr uint64_t reserve = 256 * MiB;
     auto& memory = m_completedMemoryInfo;
+    const bool previousPressure = m_completedBudgetKnown && m_completedBudgetTick &&
+        tick - m_completedBudgetTick <= 1000 && memory.Budget &&
+        memory.CurrentUsage > (memory.Budget > reserve ? memory.Budget - reserve : 0);
+    m_completedBudgetTick = tick;
+    m_completedByteLimit = reserve;
     m_completedBudgetKnown = m_completedAdapter &&
         SUCCEEDED(m_completedAdapter->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &memory));
     if (!m_completedBudgetKnown) return;
 
     auto allocated = GetCompletedPoolUsage(completed).Retained();
-    constexpr uint64_t reserve = 256 * MiB;
     const auto available = memory.Budget > memory.CurrentUsage ? memory.Budget - memory.CurrentUsage : 0;
     const auto headroom = available > reserve ? available - reserve : 0;
     const auto usable = memory.Budget > reserve ? memory.Budget - reserve : 0;
     const auto pressure = memory.CurrentUsage > usable ? memory.CurrentUsage - usable : 0;
+    // Under sustained pressure retire only cold, pool-only snapshots. Keep
+    // warm spares and bound releases per budget refresh under RendererLock.
+    // DXGI accounts for these separately from the completed target pool.
+    if (previousPressure && memory.Budget && pressure) {
+        auto& pool = m_sceneAnalysis.snapshots;
+        unsigned spare = 0, retired = 0;
+        for (auto it = pool.begin(); it != pool.end() && retired < 4;) {
+            if (it->use_count() == 1 && ++spare > 8 && tick - (*it)->lastCaptureTick >= 3000) {
+                it = pool.erase(it);
+                ++retired;
+            } else {
+                ++it;
+            }
+        }
+    }
     m_completedByteLimit = (std::min)({4096 * MiB, memory.Budget / 2,
         allocated - (std::min)(allocated, pressure) + headroom / 2});
     for (auto it = m_completedFree.begin(); allocated > m_completedByteLimit && it != m_completedFree.end();) {

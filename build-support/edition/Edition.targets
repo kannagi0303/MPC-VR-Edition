@@ -155,6 +155,14 @@
       <VariableName>PlaybackBadgesPS</VariableName>
       <ObjectFileOutput>$(IntDir)PlaybackBadges.cso</ObjectFileOutput>
     </FxCompile>
+    <FxCompile Include="Edition\BadgeExposure.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)BadgeExposureBytecode.h</HeaderFileOutput>
+      <VariableName>BadgeExposurePS</VariableName>
+      <ObjectFileOutput>$(IntDir)BadgeExposure.cso</ObjectFileOutput>
+    </FxCompile>
     <ClInclude Include="Edition\FeatureOsd.h" />
     <ClCompile Include="Edition\VideoRendererScheduling.cpp" />
     <ClCompile Include="Edition\VideoRendererLifecycle.cpp" />

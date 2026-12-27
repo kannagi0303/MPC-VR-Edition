@@ -71,18 +71,32 @@ void CDX11VideoProcessor::PlanPlaybackBadges()
 
 LONG CDX11VideoProcessor::DrawFeatureStatus(ID3D11Texture2D* target)
 {
-    if (!target || !m_pDevice || m_pFilter->m_filterState != State_Running ||
+    const auto state = m_pFilter->m_filterState;
+    if (!target || !m_pDevice || (state != State_Running && state != State_Paused) ||
         m_pFilter->m_bFlushing) return 0;
 
     std::lock_guard guard(m_featureStatusMutex);
-    const auto now = GetTickCount64();
+    const auto tick = GetTickCount64();
     const auto run = m_pFilter->m_featureOsdRun.load(std::memory_order_relaxed);
     const unsigned corner = m_badgePosition.load(std::memory_order_relaxed);
+    const auto playback = m_pFilter->m_featureStatusPlaybackRun.load(std::memory_order_relaxed);
+    // Paused redraws reuse the last animation sample. Do not start on preroll.
+    // Run changes on resume even if no redraw happened during the pause.
     if (m_featureStatusOsdRun != run) {
+        if (state != State_Running) return 0;
         m_featureStatusOsdRun = run;
+        m_markTime = tick;
         if (corner) PlanPlaybackBadges();
         else m_badgeSequence = {};
     }
+    else if (state == State_Running && playback == m_markPlaybackRun) {
+        m_markTime += tick - m_markTick;
+    }
+    if (state == State_Running) {
+        m_markPlaybackRun = playback;
+        m_markTick = tick;
+    }
+    const auto now = m_markTime;
     const LONG offset = DrawStartupMark(target, run, now);
     if (!corner) { m_badgeSequence = {}; m_badgeBackdrop = {}; }
     if (offset || !corner) return offset;

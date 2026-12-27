@@ -185,10 +185,11 @@ struct Session::Impl {
     unsigned long long backbufferFrameId = 0;
     int64_t fallbackPts = -1;
     FrameGeometry fallbackGeometry{};
-    void BeginOriginal(ID3D11Texture2D* image, int64_t pts) {
+    bool BeginOriginal(ID3D11Texture2D* image, int64_t pts) {
         const bool replay = fallbackOriginal && fallbackPts == pts && image == fallbackOriginal->texture.Get();
         if (!replay) ++backbufferFrameId;
         fallbackPts = -1;
+        return replay;
     }
     struct BankReservation {
         unsigned index = 0;
@@ -264,8 +265,14 @@ struct Session::Impl {
         return !cancellation || !cancellation->Cancelled();
     }
     bool Wait() {
-        Check(fence->SetEventOnCompletion(pendingValue,event));
-        if(!WaitForFenceOrCancel()) return false;
+        const auto completed = fence->GetCompletedValue();
+        if (completed == UINT64_MAX) return false;
+        if (completed < pendingValue) {
+            Check(fence->SetEventOnCompletion(pendingValue,event));
+            if (!WaitForFenceOrCancel()) return false;
+        } else if (cancellation && cancellation->Cancelled()) {
+            return false;
+        }
         if(FAILED(device12->GetDeviceRemovedReason())) return false;
         pending=false;return true;
     }
@@ -628,8 +635,14 @@ struct Session::Impl {
         if (bank.original.use_count() > 1 && bank.flowPrevious.use_count() == 1)
             bank.original = std::move(bank.flowPrevious);
         bank.flowPrevious.reset();
-        BeginOriginal(image, timestamp);
-        Capture(bank,image);
+        // A replay primes history from the exact retained snapshot. Move its
+        // texture and view together only after this bank is safe to reuse.
+        const bool replay = BeginOriginal(image, timestamp);
+        if (replay && timestamp >= 0 && bank.original.use_count() == 1) {
+            bank.original.swap(fallbackOriginal);
+        } else {
+            Capture(bank, image);
+        }
         if (depth && depth->captureSource) depth->source.Update(device11.Get(), context.Get(), bank.original->view.Get(),
             depth->picture, depth->modelSize, timestamp);
         context->IASetInputLayout(nullptr);context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
