@@ -136,6 +136,9 @@ HRESULT CDX11VideoProcessor::DrawSceneGrade(const CompletedFrame& frame, ID3D11T
     const auto hr = ApplyPerceptual(*source, target, dst, visible, offset, frame.pts,
         useLut ? 2 : 0, grade.lut, grade.tone, useLut, blend, depthAligned, scene.get());
     m_svdLutRawTest.active = useLut && hr == S_OK;
+    if (blend > 0 && hr == S_OK && vrstartup::Pending(vrstartup::FirstSceneLut) &&
+        vrstartup::Pending(vrstartup::FirstSceneWithoutLut))
+        vrstartup::Mark(useLut ? vrstartup::FirstSceneLut : vrstartup::FirstSceneWithoutLut);
     if (m_svdLutRawTest.active && m_svdLutRawTest.activationPts == INVALID_TIME)
         m_svdLutRawTest.activationPts = frame.pts;
     return hr;

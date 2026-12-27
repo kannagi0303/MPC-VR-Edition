@@ -100,6 +100,12 @@ void CDX11VideoProcessor::AdvanceSceneAnalysis(REFERENCE_TIME deadline)
         }
         auto& grade = *s.current;
         p.frame->grade = s.current;
+        // The paused observation has a guarded curve, not a ten-sample lock.
+        const auto& initial = m_adaptiveTone.shot;
+        if (cut && initial.locked < 0 && initial.activation == pts && initial.active) {
+            grade.curve = initial.curve;
+            grade.active = true;
+        }
         if (ready) {
             if (!s.signatureReady) s.anchor = it->signature;
             s.previous = it->signature;
@@ -151,8 +157,22 @@ void CDX11VideoProcessor::StageSceneOriginal(const Tex2D_t& source, const CRect&
     auto& b = m_svdLutRawTest;
     auto& s = m_sceneAnalysis;
     if (!s.staging) {
+        const auto first = s.waitOriginal;
         s = {};
         s.staging = true;
+        // Feed the preroll original through the normal shot boundary checks.
+        // Same-PTS replay already finds the exact capture below. Never carry
+        // the grade across a seek, gap, or a detected change of scene.
+        if (first >= 0 && first < pts && pts-first <= UNITS/4) {
+            auto seed = std::make_shared<SceneFrame>();
+            seed->pts = first;
+            const bool rated = first == b.activationPts && m_pFilter->m_videoEnhancement.load() && !b.failed;
+            s.pending.push_back({seed, {}, rated});
+            const auto& shot = m_adaptiveTone.shot;
+            if (shot.hasPrevious && shot.last == first) s.pending.back().observation = shot.previous;
+            AdvanceSceneAnalysis();
+            if (seed->grade && seed->grade->lut) vrstartup::Mark(vrstartup::WaitSceneSeed);
+        }
     }
     auto frame = std::make_shared<SceneFrame>();
     frame->pts = pts;

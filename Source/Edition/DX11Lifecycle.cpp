@@ -23,6 +23,7 @@
 #include "DX11VideoProcessor.h"
 #include "VideoRenderer.h"
 #include "Mfg/SettingsScope.h"
+#include "Edition/StartupTiming.h"
 
 void CDX11VideoProcessor::ApplyJvrPlaybackMode(Settings_t& config, bool projectJvr)
 {
@@ -72,6 +73,11 @@ CDX11VideoProcessor::EditionConfiguration CDX11VideoProcessor::ConfigureEdition(
     }
 	const bool jvrModeChanged = jvrFlatView != m_jvrFlatView;
 	const bool presetChanged = m_mfg.RequestedPreset() != config.MfgPreset() || m_mfg.FlowOnly() != config.FlowOnly();
+	if (srChanged || presetChanged || jvrModeChanged || processingMode != m_mfgProcessingMode ||
+		mfgMultiplier != m_mfgMultiplier || m_pFilter->WaitForExtendedStartup() ||
+		m_dlssSRDlaa != config.bDlssSRDlaa) m_dlssSR.CancelPrewarm();
+	if (config.bWaitForExtendedStartup != m_pFilter->WaitForExtendedStartup())
+		vrstartup::Mark(config.bWaitForExtendedStartup ? vrstartup::DeferredWait : vrstartup::DeferredPlay);
 	if (processingMode != m_mfgProcessingMode || (m_mfgMultiplier && presetChanged) ||
 		(m_mfgMultiplier && (srChanged || overlayChanged || jvrModeChanged) && m_pFilter->GetActive())) {
 		SwitchMfgUpscaleSlot(processingMode);
@@ -134,6 +140,7 @@ CDX11VideoProcessor::EditionConfiguration CDX11VideoProcessor::ConfigureEdition(
 
 void CDX11VideoProcessor::ResetEditionVideoProcessor()
 {
+	CancelStartupPrime();
 	m_editionVsr = {};
 	m_editionOriginalDropsBase = m_mfgLostReal.load(std::memory_order_relaxed);
 	m_depth.ResetHistory();
@@ -197,6 +204,7 @@ void CDX11VideoProcessor::ReleaseEditionOverlayResources()
 
 void CDX11VideoProcessor::FlushEdition()
 {
+	CancelStartupPrime();
 	// A real graph Stop (including switching media) is terminal for this
 	// playback session. Unlike Seek/BeginFlush, it must not wait for model
 	// warmup or inference workers to finish before the player can continue.

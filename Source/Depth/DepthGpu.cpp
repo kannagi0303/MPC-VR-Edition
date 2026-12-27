@@ -1,5 +1,6 @@
 ﻿// SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "DepthGpu.h"
 #include "DepthGpuShaders.h"
 #include "Edition/FixedShaderBytecode.h"
@@ -204,6 +205,7 @@ struct CDepthGpu::Impl {
     void CreateOutputs(DXGI_FORMAT format)
     {
         for (unsigned i = 0; i < slots; ++i) {
+            if (state == State::Stopping) return;
             outputs[i].Create(device11.Get(), device.Get(), modelSize, format,
                 D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS);
             Check(device11->CreateShaderResourceView(outputs[i].texture11.Get(), nullptr, &views[i]));
@@ -236,6 +238,7 @@ struct CDepthGpu::Impl {
         Check(device11.As(&dxgi));
         Check(dxgi->GetAdapter(&adapter));
         Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)));
+        if (state == State::Stopping) return;
         D3D12_COMMAND_QUEUE_DESC queueDesc{};
         queueDesc.Type = QueueType;
         Check(device->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&queue)));
@@ -258,6 +261,7 @@ struct CDepthGpu::Impl {
             Check(device11->CreateRenderTargetView(captures[bank].texture11.Get(), nullptr, &captureViews[bank]));
         }
         InitializeOutputs();
+        if (state == State::Stopping) return;
         constexpr auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         constexpr auto allowUav = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
         const auto Pixels = UINT(modelSize.cx) * UINT(modelSize.cy);
@@ -290,8 +294,11 @@ struct CDepthGpu::Impl {
         Check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr));
         Check(device->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root)));
         packPipeline = Pipeline<"Pack">();
+        if (state == State::Stopping) return;
         rawTilePipeline = Pipeline<"RawRangeTiles">();
+        if (state == State::Stopping) return;
         rangePipeline = Pipeline<"RawRange">();
+        if (state == State::Stopping) return;
         normalizePipeline = paired ? Pipeline<"RawNormalizePair">() : Pipeline<"RawNormalize">();
         CreateList(packAllocator, packList);
         CreateList(postAllocator, postList);
@@ -479,6 +486,7 @@ struct CDepthGpu::Impl {
             std::lock_guard guard(lock);
             if (state == State::Stopping) return;
             state = State::Ready;
+            vrstartup::Mark(vrstartup::DepthReady);
         }
         for (;;) {
             Job work;
@@ -497,17 +505,23 @@ struct CDepthGpu::Impl {
         }
     }
 
-    void Run(const std::filesystem::path& directory, const std::filesystem::path& modelPath)
+    void LoadAndRun(const std::filesystem::path& directory, const std::filesystem::path& modelPath)
     {
         const wchar_t* stage = L"DirectML model pack read failed";
         try {
+            if (state == State::Stopping) return;
+            vrstartup::Mark(vrstartup::DepthWorker);
             const auto pack = DepthPack::ReadFile(modelPath, DepthPack::Limit + depthsplit::PrefixSize);
+            if (state == State::Stopping) return;
             const auto pool = DepthPack::ReadFile(directory / depthsplit::WeightFile, DepthPack::Limit + depthsplit::PrefixSize);
+            if (state == State::Stopping) return;
             DepthPack::ValidateHeader(depthsplit::Payload(pack, depthsplit::GraphMagic));
             modelSize = {LONG(DepthPack::Width), LONG(DepthPack::Height)};
             stage = L"DirectML GPU resource setup failed";
             InitializeGpu();
+            if (state == State::Stopping) return;
             stage = L"DirectML model pack initialization failed";
+            vrstartup::Mark(vrstartup::DepthGraph);
             const DepthNative model(device.Get(), queue.Get(), image.Get(), prediction.Get(),
                 pack, directory / L"DirectML.dll", pool);
             stage = L"DirectML inference failed";
@@ -523,6 +537,12 @@ struct CDepthGpu::Impl {
                 state = State::Failed;
             }
         }
+    }
+
+    void Run(const std::filesystem::path& directory, const std::filesystem::path& modelPath)
+    {
+        // All exits, including a partially initialized worker, publish completion.
+        LoadAndRun(directory, modelPath);
         if (publicationEvent) SetEvent(publicationEvent);
         workerFinished.store(true, std::memory_order_release);
     }

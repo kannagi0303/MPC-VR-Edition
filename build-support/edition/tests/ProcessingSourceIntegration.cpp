@@ -94,6 +94,7 @@ struct CDX11VideoProcessor {
     } m_D3D11VP;
     struct Filter {
         struct { bool bWaitForExtendedStartup = false; } m_Sets;
+        bool WaitForExtendedStartup() const { return m_Sets.bWaitForExtendedStartup; }
         FILTER_STATE m_filterState = State_Running;
         mpcvr::edition::PlaybackCancellation m_playbackCancel;
     } filter;

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "commit": "6be828bfc415aa72286862e6e262eb652abd9a53",
+  "commit": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
   "policy": "Only explicit native seams and retained compatibility fixes. Edition features belong in extension modules. These are maxima, not growth allowances.",
   "files": [
     {

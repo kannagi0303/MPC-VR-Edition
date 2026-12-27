@@ -3,6 +3,13 @@
 	// The film the source reads, for the logo library: read when the input pin connects,
 	// and never asked of the graph again (CompleteConnect).
 	std::wstring m_strFilm;
+	// Under RendererLock. Settings (including presets) remain editable and
+	// persistent, but cannot switch NGX context ownership within a connection.
+	std::optional<bool> m_connectedWait;
+	std::atomic_uint m_startupCorner{1};
+	bool WaitForExtendedStartup() const noexcept {
+		return m_connectedWait.value_or(m_Sets.bWaitForExtendedStartup);
+	}
 	std::optional<jvr::MediaProfile> m_jvrMediaProfile;
 	bool JvrProjectionRequested(const Settings_t& settings) const;
 	std::unique_ptr<class DecodedFrameLookahead> m_depthLookahead;
@@ -16,7 +23,7 @@
 	std::optional<HRESULT> SetEditionInt(LPCSTR field, int value);
 	// Cancellation can be signalled before entering DirectShow/Renderer locks.
 	mpcvr::edition::PlaybackCancellation m_playbackCancel;
-	void CancelEditionDelivery() noexcept;
+	void CancelEditionDelivery(bool stopping = false) noexcept;
 	void ResumeEditionDelivery(bool beginPlayback = false);
 	void BeginEditionSegment(double rate);
 	void BeginEditionFlush();
@@ -26,7 +33,7 @@
 	void CompleteEditionPause(HRESULT hr, FILTER_STATE previous);
 	void BeginEditionStop();
 	HRESULT ReceiveEditionSample(IMediaSample* sample);
-	HRESULT ReceiveWithSourceTime(IMediaSample* sample);
+	HRESULT ReceiveWithSourceTime(IMediaSample* sample, const mpcvr::edition::PlaybackCancellation::Ticket& ticket);
 	void ResetSourceTime();
 	double m_completedSegmentRate = 1.0;
 	bool m_schedulingCompletedSample = false;
@@ -45,7 +52,7 @@
 	void OnReceiveMediaTime(IMediaSample* sample) override;
 	void ReportCompletedMediaTime(REFERENCE_TIME pts, REFERENCE_TIME end);
 	BOOL ScheduleSample(IMediaSample* sample) override;
-	HRESULT ReceiveScheduled(IMediaSample* sample, uint64_t epoch);
+	HRESULT ReceiveScheduled(IMediaSample* sample, uint64_t epoch, const mpcvr::edition::PlaybackCancellation::Ticket& ticket);
 	HRESULT WaitForRenderTime(uint64_t epoch);
 	HRESULT WaitForRenderTime(uint64_t epoch, const mpcvr::edition::PlaybackCancellation::Ticket& ticket);
 	bool LookaheadCancelled(uint64_t epoch) const;

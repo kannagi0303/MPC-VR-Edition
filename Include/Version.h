@@ -25,15 +25,15 @@
 
 #define VER_MAJOR      0
 #define VER_MINOR      11
-#define VER_BUILD      1
+#define VER_BUILD      3
 
 #define VERSION_NUM    VER_MAJOR,VER_MINOR,VER_BUILD,REV_NUM
 #define VERSION_STR    MAKE_STR(VER_MAJOR) "." MAKE_STR(VER_MINOR) "." MAKE_STR(VER_BUILD) "." MAKE_STR(REV_NUM)
 
 // Independent version labels for the MPC Video Renderer Edition UI.
-// Upstream reference: official MPC Video Renderer 0.11.1 release (0.11.1.2636).
+// Upstream reference: official MPC Video Renderer 0.11.3 release (0.11.3.2674).
 // VERSION_STR/REV_NUM above continue to describe the build's own revision.
-#define MPCVR_UPSTREAM_RELEASE_VERSION "0.11.1.2636"
+#define MPCVR_UPSTREAM_RELEASE_VERSION "0.11.3.2674"
 #define MPCVR_EDITION_VERSION "0.3.3"
 
 #define BRANCH_STR     MAKE_STR(REV_BRANCH)

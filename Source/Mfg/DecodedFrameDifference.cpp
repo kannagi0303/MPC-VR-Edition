@@ -3,6 +3,7 @@
 #include "DecodedFrameDifference.h"
 #include "CadenceReadback.h"
 #include "Nv12DifferenceAvx2.h"
+#include "Edition/FixedShaderBytecode.h"
 #include "Utils/CPUInfo.h"
 #include "Times.h"
 #include <d3dcompiler.h>
@@ -351,6 +352,25 @@ public:
     }
 };
 
+// One CPU blob per entry and RGB_INPUT variant. Never retain a device or
+// a source sample here. Concurrent misses compile outside the cache lock.
+template<edition::FixedShaderString Entry>
+bool CreateDifferenceShader(ID3D11Device1* device, bool rgb, ID3D11ComputeShader** shader)
+{
+    using Microsoft::WRL::ComPtr;
+    static edition::SuccessfulValueCache<ComPtr<ID3DBlob>> variants[2];
+    auto& cache = variants[rgb ? 1 : 0];
+    auto code = cache.Find();
+    if (!code) {
+        const D3D_SHADER_MACRO macros[] = {{"RGB_INPUT", "1"}, {nullptr, nullptr}};
+        if (FAILED(D3DCompile(CompareShader, sizeof(CompareShader) - 1, nullptr, rgb ? macros : nullptr,
+                nullptr, Entry.text, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, nullptr)) || !code)
+            return false;
+        code = cache.Publish(code);
+    }
+    return SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader));
+}
+
 } // namespace
 
 bool DecodedFrameDifference::Initialize(ID3D11Device1* device, const D3D11_TEXTURE2D_DESC& source)
@@ -362,18 +382,12 @@ bool DecodedFrameDifference::Initialize(ID3D11Device1* device, const D3D11_TEXTU
         return false;
     }
     const bool rgb = IsRgb(source.Format);
-    const D3D_SHADER_MACRO macros[] = {{"RGB_INPUT", "1"}, {nullptr, nullptr}};
-    const auto compile = [&](const char* entry, ID3D11ComputeShader** shader) {
-        ComPtr<ID3DBlob> code;
-        return SUCCEEDED(D3DCompile(CompareShader, sizeof(CompareShader) - 1, nullptr, rgb ? macros : nullptr, nullptr,
-            entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, nullptr)) &&
-            SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader));
-    };
-    if (!compile("Compare", compare_.GetAddressOf()) || !compile("Reduce", reduce_.GetAddressOf())) {
+    if (!CreateDifferenceShader<"Compare">(device, rgb, compare_.GetAddressOf()) ||
+        !CreateDifferenceShader<"Reduce">(device, rgb, reduce_.GetAddressOf())) {
         return false;
     }
 
-    if (source.Format == DXGI_FORMAT_NV12 && compile("Sketch", sketch_.GetAddressOf())) {
+    if (source.Format == DXGI_FORMAT_NV12 && CreateDifferenceShader<"Sketch">(device, false, sketch_.GetAddressOf())) {
         D3D11_BUFFER_DESC pack{};
         pack.ByteWidth = 4096;
         pack.BindFlags = D3D11_BIND_UNORDERED_ACCESS;

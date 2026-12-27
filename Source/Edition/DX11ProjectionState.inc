@@ -113,6 +113,7 @@
 		uint64_t skippedCapture = 0;
 		uint64_t completed = 0; // also used by optional-capture admission
 		bool attempted = false, failed = false, active = false;
+        bool srFallback = false; // Cold Play first grade before source-first SR owns the picture.
         REFERENCE_TIME activationPts = INVALID_TIME; // VE-08: first successfully presented grade
 		Tex2D_t thumbnail, picture, evidence;
 		CComPtr<ID3D11SamplerState> sampler;

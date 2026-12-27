@@ -46,6 +46,7 @@ struct CDX11VideoProcessor {
  // The real invalidation algorithm is separately covered by existing LUT tests.
  void DiscardEarlyOriginal(EarlyOriginalImage& e){if(e.ready&&!e.consumed){++discard;if(&e==&m_futureOriginal)++discardsFuture;}}
  void FinishEarlyOriginal();
+ void FinishSvdLutSrPrime() {} // No pre-SR fallback grade in this fixture.
  Tex2D_t* PrepareDlssSR(const CRect&,const CRect&,bool after){assert(!after);++prepare;return inputOK?&input:nullptr;}
  int D3D11VPPass(Texture*,const CRect&,const CRect&,bool){++vpCalls;return vpOK?0:-1;}
  Tex2D_t* EvaluateDlssSR(const Tex2D_t& source,Tex2D_t&,const CRect&,REFERENCE_TIME,float ft,bool*,bool depthPrepared=false){++evalCalls;evaluated=&source;evalDepthPrepared=depthPrepared;frameTime=ft;return evalOK?&output:nullptr;}

@@ -203,7 +203,7 @@ void DecodedFrameLookahead::Present()
             } catch (...) {
                 hr = E_FAIL;
             }
-        } else hr = m_renderer.ReceiveScheduled(frame.sample, frame.epoch);
+        } else hr = m_renderer.ReceiveScheduled(frame.sample, frame.epoch, frame.ticket);
         if (FAILED(hr) && Epoch() == frame.epoch) m_renderer.ReportLookaheadError(hr, frame.epoch);
         {
             std::lock_guard lock(m_lock);

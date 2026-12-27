@@ -19,14 +19,17 @@
  */
 
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Helper.h"
 #include "VideoRenderer.h"
+#include "Depth/Depth.h"
 #include "Depth/DecodedFrameLookahead.h"
 #include "Depth/DepthLookahead.h"
 #include "Mfg/AvcPresentationClock.h"
 
 HRESULT CMpcVideoRenderer::CompleteConnect(IPin* pReceivePin)
 {
+    vrstartup::Mark(vrstartup::Connect);
 	m_strFilm.clear();
 	m_localFile = false;
 	m_avcSourceClock.reset();
@@ -75,6 +78,15 @@ HRESULT CMpcVideoRenderer::CompleteConnect(IPin* pReceivePin)
 		auto profile = jvr::FindMediaProfile(g_hInst, m_strFilm);
 		CAutoLock render(&m_RendererLock);
 		m_jvrMediaProfile = std::move(profile);
+		m_connectedWait = m_Sets.bWaitForExtendedStartup;
+		if (m_VideoProcessor->Type() == VP_DX11) {
+            vrstartup::Mark(WaitForExtendedStartup() ? vrstartup::WaitExtended : vrstartup::PlayFirst);
+            vrstartup::Mark(m_Sets.iMfgProcessingMode == 1 ? vrstartup::GenerateFirst : vrstartup::UpscaleFirst);
+			const bool mfg = m_Sets.iMfgMultiplier >= 2;
+			const bool depth = (m_Sets.bDlssSR && m_Sets.bUseZipDepthSr) ||
+				(mfg && m_Sets.bUseZipDepthMfg && !m_Sets.FlowOnly());
+			CDepth::PrimeStartupShaders(depth, mfg || m_Sets.bDlssSR);
+		}
 		if (auto* dx11 = dynamic_cast<CDX11VideoProcessor*>(m_VideoProcessor.get());
 			dx11 && dx11->m_jvrFlatView != JvrProjectionRequested(m_Sets)) {
 			dx11->Configure(m_Sets);
@@ -93,6 +105,7 @@ HRESULT CMpcVideoRenderer::BreakConnect()
         if (m_depthLookahead && m_depthLookahead->OriginalColor()) CancelEditionDelivery();
 		CAutoLock render(&m_RendererLock);
 		m_jvrMediaProfile.reset();
+		m_connectedWait.reset();
 	}
 	return hr;
 }

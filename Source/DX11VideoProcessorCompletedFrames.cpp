@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Helper.h"
 #include "DX11VideoProcessor.h"
 #include "VideoRenderer.h"
@@ -902,6 +903,25 @@ bool CDX11VideoProcessor::PresentCompletedFrame()
         return true;
     }
     RefreshCompletedMemoryBudget(completed);
+    if (vrstartup::Pending(vrstartup::Buffer2000)) {
+        // Observe the same consecutive ready horizon using the presenter's
+        // existing clock and completed fence. No new query or wait.
+        auto previous = REFERENCE_TIME(LLONG_MIN);
+        for (const auto& item : m_completedFrames) {
+            if (item.fence > completed || item.due <= previous) break;
+            previous = item.due;
+        }
+        if (previous != LLONG_MIN) {
+            const auto ms = (previous - REFERENCE_TIME(stream)) / 10000;
+            if (ms >= 80) vrstartup::Mark(vrstartup::Buffer80);
+            if (ms >= 250) vrstartup::Mark(vrstartup::Buffer250);
+            if (ms >= 500) vrstartup::Mark(vrstartup::Buffer500);
+            if (ms >= 1000) vrstartup::Mark(vrstartup::Buffer1000);
+            if (ms >= 1500) vrstartup::Mark(vrstartup::Buffer1500);
+            if (ms >= 1900) vrstartup::Mark(vrstartup::Buffer1900);
+            if (ms >= 2000) vrstartup::Mark(vrstartup::Buffer2000);
+        }
+    }
     if (completed < m_completedFrames.front().fence) return false;
     auto frame = std::move(m_completedFrames.front());
     m_completedFrames.pop_front();
@@ -1002,6 +1022,7 @@ bool CDX11VideoProcessor::PresentCompletedFrame()
         if (frame.mfg) {
             if (frame.phase == mfg::MaxGenerated) ++m_mfgRealPresents;
             else ++m_mfgGeneratedPresents;
+            if (frame.phase != mfg::MaxGenerated) vrstartup::Mark(vrstartup::MfgPresent);
         } else if (m_mfgMultiplier.load(std::memory_order_relaxed) >= 2) {
             ++m_mfgFallbackPresents;
         }
@@ -1216,7 +1237,9 @@ HRESULT CDX11VideoProcessor::PresentCompletedVideo(const CompletedFrame& frame, 
         hr = DrawCompletedBackBuffer(frame, back, picture, geometryChanging, scheduled);
         if (FAILED(hr)) return hr;
     }
-    if (!geometryChanging && m_bVBlankBeforePresent && m_pDXGIOutput) m_pDXGIOutput->WaitForVBlank();
+    if (!geometryChanging && m_bVBlankBeforePresent && m_pDXGIOutput &&
+        m_pFilter->m_filterState == State_Running && !m_pFilter->m_playbackCancel.Capture()->Cancelled())
+        m_pDXGIOutput->WaitForVBlank();
     // Use the actual resized video rectangle when applying the grade.
     const CRect* outputPicture = (frame.projected || PerceptualEnabled()) ? &picture : nullptr;
     const auto presentHr = FinishMfgPresent(back, frame.pts, 0, scheduled, outputPicture, true, busyRetry);

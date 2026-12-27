@@ -2,8 +2,6 @@
 // Inside CDX11VideoProcessor private state. Keep declaration order; this fragment is not a standalone header.
 	friend class CMpcVideoRenderer;
 	bool m_bInterpolateAt50pct=true;
-	bool m_bPGSSubtitles=false;
-	bool SourceIsHDR10() const {return m_decExFmt.VideoTransferFunction==MFVideoTransFunc_2084 && m_decExFmt.VideoTransferMatrix!=DXVA2_VideoTransferMatrix_Unknown;}
 	std::atomic<unsigned> m_mfgMultiplier{0};
 	mfg::DisplayRateGate m_mfgDisplayRate; // RendererLock
     // One logical AI upscaler, routed to exactly one side of MFG. This
@@ -44,6 +42,11 @@
     void PrepareCadencePreview(IMediaSample* sample, REFERENCE_TIME pts, uint64_t epoch);
 	mfg::Session m_mfg;
 	bool m_startupHasPicture = false;
+	// RendererLock. Queueing a picture is not evidence of a successful Present.
+	bool m_startupPresented = false;
+	bool m_srPrimeAttempted = false;
+	bool CanPrimeSr(REFERENCE_TIME sourceTime);
+	void CancelStartupPrime();
 	bool m_extendedStartupPending = false;
     bool m_optionalToneTurn = true; // FA-02: fair optional prime order
 	mfg::DecodedFrameDifference m_mfgDecodedDifference;
@@ -185,6 +188,7 @@
                            REFERENCE_TIME timestamp, const CRect& targetPicture, bool videoOnlyInput,
                            bool bypassUpscale = false, bool projected = false,
                            std::optional<uint64_t> postVsrGeneration = {}, bool originalInTarget = false);
+    HRESULT PresentEditionFrame(bool scheduled);
     HRESULT FinishMfgPresent(ID3D11Texture2D* preparedVideo, REFERENCE_TIME timestamp, uint64_t serial,
                              bool completed = false, const CRect* pictureOverride = nullptr,
                              bool svdLutHandled = false, bool alreadyComposited = false,bool original = true);
@@ -224,6 +228,7 @@
         std::vector<std::shared_ptr<SceneSnapshot>> snapshots;
         std::deque<Probe> pending;
         std::optional<std::pair<REFERENCE_TIME, Observation>> observed;
+        REFERENCE_TIME waitOriginal = -1;
         bool staging = false;
         std::shared_ptr<SceneGrade> current;
         std::shared_ptr<SceneFrame> previousOriginal;

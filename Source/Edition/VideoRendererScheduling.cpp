@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Helper.h"
 #include "VideoRenderer.h"
 #include "Depth/DecodedFrameLookahead.h"
@@ -252,11 +253,15 @@ static bool CanStageCpuNv12(IMediaSample* sample, int pitch, UINT lines, UINT wi
 
 HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
 {
+    vrstartup::Mark(vrstartup::FirstSample);
+    // Carry the original generation through every queue and fallback. A
+    // delayed sample must never pick up the next file's live ticket.
+    const auto ticket = m_playbackCancel.Capture();
+    if (ticket->Cancelled()) return S_OK;
 	if (!m_depthLookahead) {
-        return ReceiveWithSourceTime(pSample);
+        return ReceiveWithSourceTime(pSample, ticket);
     }
     if (m_depthLookahead->OriginalColor()) {
-        const auto ticket = m_playbackCancel.Capture();
         const auto epoch = m_depthLookahead->Epoch();
         if (ticket->Cancelled()) return S_OK;
         REFERENCE_TIME pts = -1, end = -1;
@@ -311,10 +316,10 @@ HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
         if (ticket->Cancelled() || LookaheadCancelled(epoch)) return S_OK;
         // Keep the captured delivery identity across the drain barrier.
         // AVC correction is never moved into the worker.
-        return m_avcSourceClock ? ReceiveWithSourceTime(pSample) :
+        return m_avcSourceClock ? ReceiveWithSourceTime(pSample, ticket) :
             ReceiveLookaheadOriginal(pSample, epoch, ticket);
     }
-	if (!m_depthLookahead || !m_localFile || m_bFlushing) return ReceiveScheduled(pSample, 0);
+	if (!m_localFile || m_bFlushing) return ReceiveScheduled(pSample, 0, ticket);
 	const auto epoch = m_depthLookahead->Epoch();
 	CComPtr<IMediaSample> detached;
 	bool projected = false;
@@ -322,6 +327,7 @@ HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
 	uint64_t bytes = 0;
 	{
 		CAutoLock lock(&m_RendererLock);
+		if (ticket->Cancelled() || LookaheadCancelled(epoch)) return S_OK;
 		if (m_filterState == State_Running && !m_bFlushing) {
 			if (auto* dx11 = dynamic_cast<CDX11VideoProcessor*>(m_VideoProcessor.get())) {
 				projected = dx11->CanProjectJvr();
@@ -331,20 +337,21 @@ HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
 	}
 	if (detached) {
 		try {
-			m_depthLookahead->Push(detached, pts, bytes, epoch);
+			m_depthLookahead->Push(detached, pts, bytes, epoch, ticket);
 			return S_OK;
 		} catch (const std::bad_alloc&) {
 			detached.Release();
 		}
 	}
 	DrainLookahead();
-	if (LookaheadCancelled(epoch)) return S_OK;
+	if (ticket->Cancelled() || LookaheadCancelled(epoch)) return S_OK;
 	{
 		CAutoLock lock(&m_RendererLock);
+		if (ticket->Cancelled() || LookaheadCancelled(epoch)) return S_OK;
 		if (auto* dx11 = dynamic_cast<CDX11VideoProcessor*>(m_VideoProcessor.get()))
 			dx11->StopDepthLookahead();
 	}
-	return projected ? ReceiveWithSourceTime(pSample) : ReceiveScheduled(pSample, 0);
+	return projected ? ReceiveWithSourceTime(pSample, ticket) : ReceiveScheduled(pSample, 0, ticket);
 }
 
 void CMpcVideoRenderer::ResetSourceTime()
@@ -353,7 +360,8 @@ void CMpcVideoRenderer::ResetSourceTime()
 	m_correctedSourcePts = 0;
 }
 
-HRESULT CMpcVideoRenderer::ReceiveWithSourceTime(IMediaSample* sample)
+HRESULT CMpcVideoRenderer::ReceiveWithSourceTime(IMediaSample* sample,
+    const mpcvr::edition::PlaybackCancellation::Ticket& ticket)
 {
 	struct RestoreTime {
 		IMediaSample* sample;
@@ -363,6 +371,7 @@ HRESULT CMpcVideoRenderer::ReceiveWithSourceTime(IMediaSample* sample)
 	} original{sample};
 	if (m_avcSourceClock) {
 		CAutoLock lock(&m_RendererLock);
+		if (ticket->Cancelled()) return S_OK;
 		const auto* dx11 = dynamic_cast<CDX11VideoProcessor*>(m_VideoProcessor.get());
 		if (!m_bFlushing && m_filterState != State_Stopped && m_completedSegmentRate == 1.0 &&
 			m_Sets.iMfgMultiplier && dx11 && !dx11->m_bInterlaced && m_inputMT.subtype == MEDIASUBTYPE_NV12 &&
@@ -385,8 +394,8 @@ HRESULT CMpcVideoRenderer::ReceiveWithSourceTime(IMediaSample* sample)
 			ResetSourceTime();
 		}
 	}
-	if (const auto hr = ReceiveCompletedSample(sample)) return *hr;
-	return ReceiveScheduled(sample, 0);
+	if (const auto hr = ReceiveCompletedSample(sample, 0, ticket)) return *hr;
+	return ReceiveScheduled(sample, 0, ticket);
 }
 
 BOOL CMpcVideoRenderer::ScheduleSample(IMediaSample* sample)
@@ -414,7 +423,7 @@ HRESULT CMpcVideoRenderer::ReceiveLookaheadOriginal(IMediaSample* sample, uint64
     if (ticket->Cancelled() || LookaheadCancelled(epoch)) return S_OK;
     // The route may become ineligible while queued. Preserve this original,
     // in order, through the same legacy fallback as synchronous Receive.
-    return ReceiveScheduled(sample, epoch);
+    return ReceiveScheduled(sample, epoch, ticket);
 }
 
 std::optional<HRESULT> CMpcVideoRenderer::ReceiveCompletedSample(IMediaSample* sample, uint64_t lookaheadEpoch,
@@ -653,10 +662,9 @@ void CMpcVideoRenderer::ReportLookaheadError(HRESULT hr, uint64_t epoch)
 	NotifyEvent(EC_ERRORABORT, hr, 0);
 }
 
-HRESULT CMpcVideoRenderer::ReceiveScheduled(IMediaSample* pSample, uint64_t epoch)
+HRESULT CMpcVideoRenderer::ReceiveScheduled(IMediaSample* pSample, uint64_t epoch,
+    const mpcvr::edition::PlaybackCancellation::Ticket& ticket)
 {
-    // Capture once: a seek must never re-enable an older source sample.
-    const auto ticket = m_playbackCancel.Capture();
     // override CBaseRenderer::Receive() for the implementation of the search during the pause
 
     if (ticket->Cancelled() || m_bFlushing || LookaheadCancelled(epoch)) {
@@ -668,7 +676,14 @@ HRESULT CMpcVideoRenderer::ReceiveScheduled(IMediaSample* pSample, uint64_t epoc
 
 	// It may return VFW_E_SAMPLE_REJECTED code to say don't bother
 
-    HRESULT hr = PrepareReceive(pSample);
+    HRESULT hr;
+    try {
+        hr = PrepareReceive(pSample);
+    } catch (...) {
+        // Base Stop/BeginFlush wait for this flag while holding graph locks.
+        m_bInReceive = FALSE;
+        return E_FAIL;
+    }
 	ASSERT(m_bInReceive == SUCCEEDED(hr));
 	if (FAILED(hr)) {
 		if (hr == VFW_E_SAMPLE_REJECTED) {
@@ -682,19 +697,30 @@ HRESULT CMpcVideoRenderer::ReceiveScheduled(IMediaSample* pSample, uint64_t epoc
 	// (including lazy DLSS SR and MFG NGX initialization) BEFORE Ready().
 	// Otherwise MPC-BE can start its audio clock while these expensive GPU
 	// resources are still being created on the first running video sample.
+	const auto cancelled = [&] { return ticket->Cancelled() || LookaheadCancelled(epoch); };
 	if (m_State == State_Paused) {
 		m_bInReceive = FALSE;
 		{
 			CAutoLock cRendererLock(&m_RendererLock);
-            DoRenderSample(m_pMediaSample);
+			if (!cancelled() && !m_bFlushing && m_pMediaSample == pSample)
+				DoRenderSample(m_pMediaSample);
 		}
 		{
 			// Keep the original CBaseRenderer handshake and lock ordering:
 			// never hold RendererLock while acquiring InterfaceLock.
 			CAutoLock cVideoLock(&m_InterfaceLock);
 			if (m_State == State_Stopped) return NOERROR;
-			m_bInReceive = TRUE;
-			Ready();
+			if (!cancelled() && !m_bFlushing && m_pMediaSample == pSample) {
+				m_bInReceive = TRUE;
+				Ready();
+			} else {
+				CAutoLock render(&m_RendererLock);
+				if (m_pMediaSample == pSample) {
+					ClearPendingSample();
+					CancelNotification();
+				}
+				return NOERROR;
+			}
 		}
 	}
 
@@ -702,7 +728,18 @@ HRESULT CMpcVideoRenderer::ReceiveScheduled(IMediaSample* pSample, uint64_t epoc
 	// awoken by the clock firing or by a state change. The rendering call
 	// will lock the critical section and check we can still render the data
 
-	hr = WaitForRenderTime(epoch, ticket);
+	try {
+		hr = WaitForRenderTime(epoch, ticket);
+	} catch (...) {
+		m_bInReceive = FALSE;
+		CAutoLock video(&m_InterfaceLock);
+		CAutoLock render(&m_RendererLock);
+		if (m_pMediaSample == pSample) {
+			ClearPendingSample();
+			CancelNotification();
+		}
+		return E_FAIL;
+	}
 	if (FAILED(hr)) {
 		m_bInReceive = FALSE;
 		if (ticket->Cancelled() || LookaheadCancelled(epoch)) {

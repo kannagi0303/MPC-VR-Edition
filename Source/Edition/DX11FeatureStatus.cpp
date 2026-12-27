@@ -71,7 +71,7 @@ void CDX11VideoProcessor::PlanPlaybackBadges()
 
 LONG CDX11VideoProcessor::DrawFeatureStatus(ID3D11Texture2D* target)
 {
-    const auto state = m_pFilter->m_filterState;
+    const int state = m_pFilter->m_filterState;
     if (!target || !m_pDevice || (state != State_Running && state != State_Paused) ||
         m_pFilter->m_bFlushing) return 0;
 

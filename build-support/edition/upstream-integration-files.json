@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "commit": "6be828bfc415aa72286862e6e262eb652abd9a53",
+  "commit": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
   "scope": "Include, Shaders, solution and relocated upstream build configuration; excludes vendor/external and Edition-only build files.",
   "files": [
     {
@@ -60,7 +60,7 @@
     {
       "path": "Include/Version.h",
       "localPath": "Include/Version.h",
-      "gitBlob": "c047f6eb18f4530f1542e7238158d41c1e2c2a6d",
+      "gitBlob": "862b3f61b9b36182bed2fdb862ffce4047b7d9b3",
       "size": 632
     },
     {
@@ -72,14 +72,14 @@
     {
       "path": "Shaders/Shaders.vcxproj",
       "localPath": "Shaders/Shaders.vcxproj",
-      "gitBlob": "12c8fcf2e0be3c7c9133d2c8d9f10803bafabc83",
-      "size": 12319
+      "gitBlob": "0be221dc74a949e511108dea26fbdb7ae809ccaa",
+      "size": 13150
     },
     {
       "path": "Shaders/Shaders.vcxproj.filters",
       "localPath": "Shaders/Shaders.vcxproj.filters",
-      "gitBlob": "e8ba0f4faff134880b8c04032ce87a920c85636a",
-      "size": 6049
+      "gitBlob": "9f51d782049418728273ab3d6e1db2c69ce6d660",
+      "size": 7115
     },
     {
       "path": "Shaders/compile_shaders.cmd",
@@ -374,6 +374,12 @@
       "localPath": "Shaders/d3d9/fixconvert_hlg_to_sdr_tonemap.hlsl",
       "gitBlob": "d449d15d050f38263a132550892a78e1131b404a",
       "size": 1599
+    },
+    {
+      "path": "Shaders/d3d9/convert_pq_to_sdr.hlsl",
+      "localPath": "Shaders/d3d9/convert_pq_to_sdr.hlsl",
+      "gitBlob": "0c259e2c371a81c6c8d13856591108e1ecf5c0eb",
+      "size": 731
     },
     {
       "path": "Shaders/d3d9/fixconvert_pq_to_sdr.hlsl",

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Edition/SvdLutStrength.h"
 #include "Edition/SvdLutInput.h"
 #include "Utils/CPUInfo.h"
@@ -50,9 +51,11 @@ const std::shared_ptr<PerceptualBytecode>& StandalonePerceptualBytecode()
             auto result = std::make_shared<PerceptualBytecode>();
             std::thread([result] {
                 SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+                vrstartup::Mark(vrstartup::ColorStart);
                 try { CompileSvdLutOutputShader(PerceptualColorShader, nullptr, &result->code); }
                 catch (...) {}
                 result->ready.store(true, std::memory_order_release);
+                if (result->code) vrstartup::Mark(vrstartup::ColorCode);
                 const D3D_SHADER_MACRO fit[]={{"FAR_ALIGNMENT","1"},{nullptr,nullptr}};
                 try {
                     CompileShader(FarDimmingShader, nullptr, "ps_5_0", &result->farMask);
@@ -259,11 +262,20 @@ bool ThumbnailCut(const Signature& previous, const Signature& current)
 // the resize recovery arm, MFG bank ownership, or Completed Buffer targets.
 bool CDX11VideoProcessor::VideoEnhancementMayStart(bool buffered)
 {
-    const bool running = buffered && m_pFilter->m_filterState == State_Running;
+    if (m_waitColorCapture && !buffered) return !m_fastShutdown && !m_pFilter->m_bFlushing;
+    // Only a worker admitted after first Present with MFG/depth ready
+    // may grade the live fallback while SR is still loading. Keep the
+    // buffered admission floor for source-side analysis in this window.
+    const bool srOnly = m_extendedStartupPending && m_svdLutRawTest.srFallback &&
+        m_startupPresented && m_dlssSR.Preparing() && !m_mfg.HasWarmupJob() &&
+        !m_depth.Loading() && !m_fastShutdown && !m_resizePending &&
+        m_pFilter->m_filterState == State_Running && !m_pFilter->m_Stepping &&
+        !m_completedPresentFairness.Active() && !m_pFilter->m_playbackCancel.Capture()->Cancelled();
+    const bool running = (buffered || (srOnly && m_completingSample)) && m_pFilter->m_filterState == State_Running;
     const bool mfgActive = m_mfgEffectiveMultiplier.load(std::memory_order_relaxed) >= 2;
     // Reject blocked startup before scanning the ready queue. The actual
     // multiplier, not the UI request, determines whether MFG is bypassed.
-    if (m_pFilter->m_bFlushing || m_extendedStartupPending || CompletedGeometryChanging() ||
+    if (m_pFilter->m_bFlushing || (m_extendedStartupPending && !srOnly) || CompletedGeometryChanging() ||
         (running && !m_completedLast)) return false;
     CRefTime stream;
     const bool clock = running && mfgActive && SUCCEEDED(m_pFilter->StreamTime(stream));
@@ -275,6 +287,7 @@ bool CDX11VideoProcessor::VideoEnhancementMayStart(bool buffered)
 void CDX11VideoProcessor::ResetSvdLutHistory()
 {
     // Seek, flush and geometry changes invalidate all temporal LUT state.
+    m_svdLutRawTest.srFallback = false;
     ResetSvdLutTemporalQueue();
     ResetAdaptiveTone();
     ResetFarDimmingField();
@@ -618,6 +631,13 @@ HRESULT CDX11VideoProcessor::ApplyPerceptual(const Tex2D_t& source, ID3D11Textur
     const auto hr = TextureCopyRect(source, target, input, area, shader, e.constants, 0, false);
     if(adaptiveToneWeight>0) UnbindAdaptiveTone();
     if(adaptiveToneWeight>0) m_adaptiveTone.applied=hr==S_OK;
+    if (hr == S_OK && vrstartup::enabled.load(std::memory_order_relaxed)) {
+        if (adaptiveToneWeight > 0) { vrstartup::Mark(vrstartup::ToneApplied); vrstartup::Applied(vrstartup::TonePtsPresent, pts); }
+        if (cb[12] > 0) vrstartup::Mark(vrstartup::MemoryColor);
+        if (cb[13] > 0) vrstartup::Mark(vrstartup::SkinTone);
+        if (cb[12] > 0 || cb[13] > 0) vrstartup::Applied(vrstartup::ColorPtsPresent, pts);
+        if (mode == 2 && blend > 0) { vrstartup::Mark(vrstartup::LutDraw); vrstartup::Applied(vrstartup::LutPtsPresent, pts); }
+    }
     m_pDeviceContext->PSSetShaderResources(1, 1, &noView);
     m_pDeviceContext->PSSetShaderResources(2, 1, &noView);
     m_pDeviceContext->PSSetShaderResources(3, 1, &noView);

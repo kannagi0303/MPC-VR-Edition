@@ -706,6 +706,13 @@ void CDX9VideoProcessor::ReleaseVP()
 	m_DXVA2VP.ReleaseVideoProcessor();
 	m_strCorrection = nullptr;
 
+	// unbind before releasing, the AMD TeraScale driver (atiumd6a.dll) can crash otherwise
+	if (m_pD3DDevEx) {
+		for (DWORD i = 0; i < 4; i++) {
+			m_pD3DDevEx->SetTexture(i, nullptr);
+		}
+	}
+
 	m_TexSrcVideo.Release();
 	m_TexConvertOutput.Release();
 	ReleaseHdrMeasure();
@@ -725,6 +732,12 @@ void CDX9VideoProcessor::ReleaseDevice()
 
 	ReleaseVP();
 
+	if (m_pD3DDevEx) {
+		for (DWORD i = 0; i < 4; i++) {
+			m_pD3DDevEx->SetTexture(i, nullptr);
+		}
+	}
+
 	m_TexDither.Release();
 	m_bAlphaBitmapEnable = false;
 	m_TexAlphaBitmap.Release();
@@ -736,6 +749,8 @@ void CDX9VideoProcessor::ReleaseDevice()
 	m_pPSCorrection.Release();
 	m_pPSConvertColor.Release();
 	m_pPSConvertColorDeint.Release();
+
+	m_pPS_PQtoSDR.Release();
 
 	m_pShaderUpscaleX.Release();
 	m_pShaderUpscaleY.Release();
@@ -777,12 +792,6 @@ HRESULT CDX9VideoProcessor::InitializeDXVA2VP(const FmtConvParams_t& params, con
 	const auto& dxva2format = params.DXVA2Format;
 
 	DLog(L"CDX9VideoProcessor::InitializeDXVA2VP() started with input surface: {}, {} x {}", D3DFormatToString(dxva2format), width, height);
-
-	if (m_VendorId != PCIV_INTEL && (dxva2format == D3DFMT_X8R8G8B8 || dxva2format == D3DFMT_A8R8G8B8)) {
-		m_DXVA2VP.ReleaseVideoProcessor();
-		DLog(L"CDX9VideoProcessor::InitializeDXVA2VP() : RGB input is not supported");
-		return E_FAIL;
-	}
 
 	m_DXVA2OutputFmt = m_InternalTexFmt;
 	const int deinterlacing = m_bInterlaced ? m_iVPDeinterlacing : DEINT_Disable;
@@ -1237,6 +1246,8 @@ BOOL CDX9VideoProcessor::InitMediaType(const CMediaType* pmt)
 	m_PSConvColorData.bEnable = false;
 	m_bSdrMeasureActive = false;
 
+	m_pPS_PQtoSDR.Release();
+
 	UpdateTexParams(FmtParams.CDepth);
 
 	HRESULT hr = E_NOT_VALID_STATE;
@@ -1381,7 +1392,7 @@ HRESULT CDX9VideoProcessor::CopySample(IMediaSample* pSample)
 					} else {
 						m_CurrentSampleFmt = DXVA2_SampleFieldInterleavedOddFirst;  // Bottom-field first
 					}
-					m_bDoubleFrames = m_iVPDeinterlacing && m_bDeintDouble && m_DXVA2VP.IsReady();
+					m_bDoubleFrames = m_iVPDeinterlacing && m_bDeintDouble && m_DXVA2VP.IsReady() == 2;
 				}
 			}
 		}
@@ -2246,7 +2257,7 @@ HRESULT CDX9VideoProcessor::AddPostScaleShader(const std::wstring& name, const s
 ISubPicAllocator* CDX9VideoProcessor::GetSubPicAllocator()
 {
 	if (!m_pSubPicAllocator && m_pD3DDevEx) {
-		m_pSubPicAllocator = new CDX9SubPicAllocator(m_pD3DDevEx, { 1280, 720 }, true/*Hmm*/);
+		m_pSubPicAllocator = new CDX9SubPicAllocator(m_pD3DDevEx, { 1280, 720 }, 'MPC');
 	}
 	return m_pSubPicAllocator;
 }
@@ -2882,6 +2893,20 @@ void CDX9VideoProcessor::DrawSubtitles(IDirect3DSurface9* pRenderTarget)
 {
 	HRESULT hr = S_OK;
 
+	auto ApplyPQtoSDRForPGSSubtitles = [this] {
+		if (m_bConvertToSdr && m_bPGSSubtitles && SourceIsHDR10()) {
+			if (!m_pPS_PQtoSDR) {
+				EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPS_PQtoSDR, IDF_PS_9_CONVERT_PQ_TO_SDR));
+			}
+
+			float fConstDataHDR[][4] = {
+				{ 10000.0f / m_iSDRDisplayNits, GetSdrToneMappingPeak(), 0.0f, 0.0f }
+			};
+			EXECUTE_ASSERT(S_OK == m_pD3DDevEx->SetPixelShaderConstantF(0, (float*)fConstDataHDR, sizeof(fConstDataHDR) / sizeof(float[4])));
+			EXECUTE_ASSERT(S_OK == m_pD3DDevEx->SetPixelShader(m_pPS_PQtoSDR));
+		}
+	};
+
 	CComPtr<ISubPic> pSubPic = m_pFilter->GetSubPic(m_rtStart);
 	if (pSubPic) {
 		RECT rcSource, rcDest;
@@ -2891,11 +2916,16 @@ void CDX9VideoProcessor::DrawSubtitles(IDirect3DSurface9* pRenderTarget)
 
 			hr = m_pD3DDevEx->SetRenderTarget(0, pRenderTarget);
 			if (SUCCEEDED(hr)) {
+				ApplyPQtoSDRForPGSSubtitles();
 				hr = pSubPic->AlphaBlt(&rcSource, &rcDest, nullptr);
 			}
 
 			if (SUCCEEDED(hr_ec)) {
 				hr_ec = m_pD3DDevEx->BeginScene();
+			}
+
+			if (SUCCEEDED(hr)) {
+				m_pD3DDevEx->SetPixelShader(nullptr);
 			}
 		}
 		return;
@@ -2906,6 +2936,8 @@ void CDX9VideoProcessor::DrawSubtitles(IDirect3DSurface9* pRenderTarget)
 
 		hr = m_pD3DDevEx->SetRenderTarget(0, pRenderTarget);
 		if (SUCCEEDED(hr)) {
+			ApplyPQtoSDRForPGSSubtitles();
+
 			const SIZE windowSize = m_windowRect.Size();
 			const CRect rSrcPri(POINT(0, 0), windowSize);
 			CRect rDstVid(m_videoRect);
@@ -2921,6 +2953,10 @@ void CDX9VideoProcessor::DrawSubtitles(IDirect3DSurface9* pRenderTarget)
 
 		if (SUCCEEDED(hr_ec)) {
 			hr_ec = m_pD3DDevEx->BeginScene();
+		}
+
+		if (SUCCEEDED(hr)) {
+			m_pD3DDevEx->SetPixelShader(nullptr);
 		}
 	}
 }

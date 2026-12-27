@@ -32,23 +32,29 @@ public:
 private:
     mutable std::mutex lock_;
     Ticket active_ = std::make_shared<CancellationSignal>();
+    bool stopped_ = false;
 public:
     Ticket Capture() const {
         std::lock_guard guard(lock_);
         return active_;
     }
-    void Cancel() noexcept {
+    void Cancel(bool stopping = false) noexcept {
         // Serialize cancellation with Restart. Capturing then unlocking
         // before Cancel could cancel an obsolete generation while a new
         // generation becomes active in between.
         std::lock_guard guard(lock_);
+        if (stopping) stopped_ = true;
         active_->Cancel();
     }
-    void Restart() {
+    void Restart(bool beginPlayback = false) {
         auto next = std::make_shared<CancellationSignal>();
         Ticket old;
         {
             std::lock_guard guard(lock_);
+            // EndFlush must not undo a concurrent Stop. Only a fresh
+            // Run/Pause from Stopped may admit another generation.
+            if (stopped_ && !beginPlayback) return;
+            stopped_ = false;
             old = std::exchange(active_, std::move(next));
             // An old waiter is woken before a new ticket can be observed.
             old->Cancel();

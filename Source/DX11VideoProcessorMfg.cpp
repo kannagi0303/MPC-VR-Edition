@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Helper.h"
 #include "DX11VideoProcessor.h"
 // No NR/SR/Plus enhancement shared header is needed.
@@ -13,7 +14,6 @@
 #include <new>
 #include <vector>
 #include <cwchar>
-extern bool g_bPresent;
 namespace {
 // First integrated Live Flow DLSSG group/pacing path. Set to 0 for v7.
 // This is a new group scheduler around the existing NGX producer, not a
@@ -1316,6 +1316,7 @@ bool CDX11VideoProcessor::PresentMfg() {
             } else ++m_mfgRealPresents;
         }
         else ++m_mfgGeneratedPresents;
+        if (frame->index != mfg::MaxGenerated) vrstartup::Mark(vrstartup::MfgPresent);
     }
     if(mfg::SourceCadenceTrace().Enabled())
         mfg::SourceCadenceTrace().Record("present_call_return",int64_t(GetPreciseTick()),
@@ -1499,20 +1500,17 @@ HRESULT CDX11VideoProcessor::FinishMfgPresent(ID3D11Texture2D* preparedVideo,REF
     // resize/compositor transitions that would block the source thread from
     // producing new completed frames. A busy swap chain is retried by the
     // presentation thread without losing the queued frame.
-    const bool nonBlockingCompleted = completed &&
-        (m_UsedSwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD ||
-         m_UsedSwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL);
-    const UINT presentFlags = nonBlockingCompleted ? DXGI_PRESENT_DO_NOT_WAIT : 0;
-    g_bPresent=true;
-    hr = m_pDXGISwapChain1->Present(1u, presentFlags);
-    g_bPresent=false;
+    hr = PresentEditionFrame(completed);
+    if (hr == S_OK) m_startupPresented = true;
+    if (hr == S_OK) vrstartup::Mark(vrstartup::FirstPresent);
+    if (hr == S_OK) vrstartup::Presented(timestamp);
     if (hr == S_OK) m_completedPresentPermit = false;
     if (trace) {
         const auto finished = GetPreciseTick();
         mfg::SourceCadenceTrace().Record("completed_swap", finished, timestamp, -1,
             serial, 0, 0, 0, 0, true, m_mfgLostGenerated, hr, finished - presentStarted);
     }
-    if(SUCCEEDED(hr)) m_pFilter->OnVideoPresented();
+    if(hr != S_FALSE && SUCCEEDED(hr)) m_pFilter->OnVideoPresented();
     return hr;
 }
 

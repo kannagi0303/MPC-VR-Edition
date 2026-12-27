@@ -22,6 +22,99 @@
 #include "Helper.h"
 #include "VideoRenderer.h"
 #include "Edition/WindowMessages.h"
+#include "Edition/StartupCard.h"
+#include "Edition/StartupTiming.h"
+#include <condition_variable>
+#include <mutex>
+
+namespace {
+// The renderer allows one live instance. Serialize only attachment and
+// callback admission, never the window procedure or a renderer lock.
+std::mutex windowGate;
+std::condition_variable callbacksIdle;
+unsigned activeCallbacks = 0;
+constexpr UINT CloseRetired = WM_APP + 0x3A4;
+HWND remakeOwner = nullptr;
+HWND replacement = nullptr;
+
+struct WindowCallback {
+	CMpcVideoRenderer* owner;
+	explicit WindowCallback(HWND hwnd) {
+		std::lock_guard lock(windowGate);
+		owner = reinterpret_cast<CMpcVideoRenderer*>(GetWindowLongPtrW(hwnd, 0));
+		if (owner) ++activeCallbacks;
+	}
+	~WindowCallback() {
+		if (owner) {
+			std::lock_guard lock(windowGate);
+			if (!--activeCallbacks) callbacksIdle.notify_all();
+		}
+	}
+};
+}
+
+LRESULT CALLBACK RendererWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+	if (msg == WM_NCCREATE) {
+		const auto owner = reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams;
+		SetWindowLongPtrW(hwnd, 0, reinterpret_cast<LONG_PTR>(owner));
+	}
+	if (msg == CloseRetired) {
+		// Never close a live replacement if Windows recycled the handle.
+		if (!GetWindowLongPtrW(hwnd, 0)) DestroyWindow(hwnd);
+		return 0;
+	}
+	{
+		WindowCallback callback(hwnd);
+		if (callback.owner) {
+			if (const auto result = callback.owner->OnReceiveMessage(hwnd, msg, wp, lp)) return *result;
+		}
+	}
+	return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+HWND DetachRendererWindow(HWND hwnd, CMpcVideoRenderer* owner, bool drain)
+{
+	std::unique_lock lock(windowGate);
+	if (hwnd && (GetWindowLongPtrW(hwnd, 0) != reinterpret_cast<LONG_PTR>(owner) ||
+			!SetWindowLongPtrW(hwnd, 0, 0))) hwnd = nullptr;
+	// Only final destruction drains callbacks, outside RendererLock. No wait
+	// for the window thread to dispatch a message when it is idle or blocked.
+	if (drain) callbacksIdle.wait(lock, [] { return !activeCallbacks; });
+	return hwnd;
+}
+
+void CloseDetachedWindow(HWND hwnd)
+{
+	if (!hwnd) return;
+	if (GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+		DestroyWindow(hwnd);
+		return;
+	}
+	if (SendMessageTimeoutW(hwnd, CloseRetired, 0, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 100, nullptr)) return;
+	// A stalled owner may resume after the player unloads the filter. Keep
+	// the detached window procedure executable until process exit in this case.
+	HMODULE module = nullptr;
+	if (IsWindow(hwnd) && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+			reinterpret_cast<LPCWSTR>(&RendererWindowProc), &module)) {
+		PostMessageW(hwnd, CloseRetired, 0, 0);
+	}
+}
+
+HWND RemakeRendererWindow(HWND hwnd, bool disabled)
+{
+	// Init serializes replacements. Claim any completed result, even if
+	// the send expired just before the owner returned from its procedure.
+	{
+		std::lock_guard lock(windowGate);
+		remakeOwner = hwnd;
+		replacement = nullptr;
+	}
+	SendMessageTimeoutW(hwnd, WM_VR_REMAKE, disabled, 0, SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 2000, nullptr);
+	std::lock_guard lock(windowGate);
+	remakeOwner = nullptr;
+	return replacement;
+}
 
 // bDisabled: the window being replaced was disabled, and so is this one from the
 // start. MPC-HC disables whatever the renderer puts in its video area once the owner
@@ -89,23 +182,27 @@ std::optional<LRESULT> CMpcVideoRenderer::HandleEditionWindowMessage(HWND hwnd, 
 	if (uMsg == WM_CREATE) {
 		// The label is a native child window, not a video/MFG OSD. It can
 		// paint on the black area before the first GPU frame exists.
-		// A solid child surface (not WS_EX_TRANSPARENT) is needed above the
-		// swapchain's black frames. The stock font avoids a separate GDI object
-		// and teardown work each time MPC-BE opens/closes a video window.
-		m_hStartupOverlay = CreateWindowExW(0, L"STATIC", L"",
-			WS_CHILD | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, 0, 0, 0, 0,
-			hwnd, nullptr, g_hInst, nullptr);
+		m_hStartupOverlay = edition::osd::CreateStartupCard(hwnd, g_hInst);
 		if (m_hStartupOverlay) {
 			ResizeStartupOverlay(hwnd);
 			if (m_bStartupOverlayPending.load(std::memory_order_acquire)) {
 				SetWindowTextW(m_hStartupOverlay, m_startupFeatureText.load(std::memory_order_relaxed));
-				ShowWindow(m_hStartupOverlay, SW_SHOWNOACTIVATE);
+				edition::osd::ShowStartupCard(hwnd, m_hStartupOverlay);
 			}
 		}
 		return 0;
 	}
 	if (uMsg == WM_SIZE && m_bStartupOverlayPending.load(std::memory_order_acquire)) {
 		ResizeStartupOverlay(hwnd);
+	}
+	if (uMsg == WM_TIMER && wParam == edition::osd::StartupTimer) {
+		if (m_hStartupOverlay && GetParent(m_hStartupOverlay) == hwnd) {
+			edition::osd::TickStartupCard(hwnd, m_hStartupOverlay,
+				m_bStartupOverlayPending.load(std::memory_order_acquire));
+		} else {
+			KillTimer(hwnd, edition::osd::StartupTimer);
+		}
+		return 0;
 	}
 	if (uMsg == WM_VR_STARTUP_OVERLAY) {
 		if (m_hStartupOverlay && GetParent(m_hStartupOverlay) == hwnd) {
@@ -115,26 +212,44 @@ std::optional<LRESULT> CMpcVideoRenderer::HandleEditionWindowMessage(HWND hwnd, 
 				ResizeStartupOverlay(hwnd);
 				SetWindowTextW(m_hStartupOverlay, m_startupFeatureText.load(std::memory_order_relaxed));
 			}
-			ShowWindow(m_hStartupOverlay, show ? SW_SHOWNOACTIVATE : SW_HIDE);
+			if (show) edition::osd::ShowStartupCard(hwnd, m_hStartupOverlay);
+			else edition::osd::FinishStartupCard(hwnd, m_hStartupOverlay, static_cast<DWORD>(lParam));
 			if (show) SetWindowPos(m_hStartupOverlay, HWND_TOP, 0, 0, 0, 0,
 				SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 		}
 		return 0;
 	}
-	if (uMsg == WM_CTLCOLORSTATIC && reinterpret_cast<HWND>(lParam) == m_hStartupOverlay) {
-		HDC dc = reinterpret_cast<HDC>(wParam);
-		SetTextColor(dc, RGB(235, 238, 242));
-		SetBkColor(dc, RGB(0, 0, 0));
-		return reinterpret_cast<LRESULT>(GetStockObject(BLACK_BRUSH));
+	if (uMsg == WM_DRAWITEM && lParam && m_hStartupOverlay) {
+		const auto& item = *reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+		if (item.hwndItem == m_hStartupOverlay && item.CtlType == ODT_STATIC) {
+			edition::osd::PaintStartupCard(item);
+			vrstartup::CardPaint();
+			return TRUE;
+		}
 	}
 	if (uMsg == WM_DESTROY && hwnd == m_hWndWindow) {
+		KillTimer(hwnd, edition::osd::StartupTimer);
 		m_geometryPosted = false;
 		// Windows destroys children automatically. No cross-thread wait or
 		// extra DestroyWindow call is needed during player shutdown.
 		m_hStartupOverlay = nullptr;
 	}
 	if (uMsg == WM_VR_REMAKE) {
-		return reinterpret_cast<LRESULT>(CreateVideoWindow(wParam != 0));
+		{
+			std::lock_guard lock(windowGate);
+			if (remakeOwner != hwnd) return 0;
+		}
+		const HWND made = CreateVideoWindow(wParam != 0);
+		{
+			std::lock_guard lock(windowGate);
+			if (remakeOwner == hwnd) {
+				replacement = made;
+				return 0;
+			}
+		}
+		// The caller timed out during creation and has already fallen back.
+		if (made) DestroyWindow(made);
+		return 0;
 	}
 
 	return {};

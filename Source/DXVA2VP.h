@@ -1,5 +1,5 @@
 /*
-* (C) 2019-2025 see Authors.txt
+* (C) 2019-2026 see Authors.txt
 *
 * This file is part of MPC-BE.
 *
@@ -215,9 +215,14 @@ private:
 	DXVA2_ValueRange m_DXVA2ProcAmpRanges[4] = {};
 	bool m_bUpdateFilters = false;
 
+	bool m_bDeintDoublePossible = false;
+
 	D3DFORMAT m_srcFormat = D3DFMT_UNKNOWN;
 	UINT m_srcWidth    = 0;
 	UINT m_srcHeight   = 0;
+
+	DXVA2_NominalRange ProbeDestNominalRange(const D3DFORMAT inputD3DFmt,
+		const DXVA2_ExtendedFormat& inputExFmt, const UINT width, const UINT height);
 
 	BOOL CreateDXVA2VPDevice(const GUID& devguid, const DXVA2_VideoDesc& videodesc, UINT preferredDeintTech, D3DFORMAT& outputFmt);
 
@@ -231,7 +236,7 @@ public:
 		D3DFORMAT& outputFmt);
 	void ReleaseVideoProcessor();
 
-	bool IsReady() { return (m_pDXVA2_VP != nullptr); }
+	BOOL IsReady();
 	UINT GetNumRefSamples() { return m_NumRefSamples; }
 	void GetVPParams(GUID& guid, DXVA2_VideoProcessorCaps& caps) { guid = m_DXVA2VPGuid; caps = m_DXVA2VPcaps; }
 

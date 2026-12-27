@@ -105,6 +105,8 @@
     </ClCompile>
     <ClInclude Include="Edition\SuccessfulValueCache.h" />
     <ClInclude Include="Edition\FixedShaderBytecode.h" />
+    <ClInclude Include="Edition\StartupTiming.h" />
+    <ClInclude Include="Edition\StartupCard.h" />
     <ClInclude Include="Edition\SvdLutB2AdaptiveLuma.h" />
     <ClInclude Include="Edition\VideoEnhancementStartup.h" />
     <ClInclude Include="Depth\DepthPack.h" />

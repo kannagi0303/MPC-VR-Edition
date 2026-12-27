@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "commit": "6be828bfc415aa72286862e6e262eb652abd9a53",
+  "commit": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
   "files": [
     {
       "path": "Source/CustomAllocator.cpp",
@@ -14,13 +14,13 @@
     },
     {
       "path": "Source/D3D11VP.cpp",
-      "gitBlob": "8330a6403279ec39f517a53d51ee0b60cf686fa6",
-      "size": 33595
+      "gitBlob": "3489363c1d888297c83476b488fbf8a5e039285d",
+      "size": 34064
     },
     {
       "path": "Source/D3D11VP.h",
-      "gitBlob": "f9d879eb009d41bb5082e2aebd583838f301c923",
-      "size": 6987
+      "gitBlob": "64c4ef052510b96d11c2a08127cc8b9b230f7e67",
+      "size": 6984
     },
     {
       "path": "Source/D3DUtil/D3D11Font.cpp",
@@ -74,8 +74,8 @@
     },
     {
       "path": "Source/DX11Helper.cpp",
-      "gitBlob": "d0e4b6807082deb1addc5d3fad6c384a343d152a",
-      "size": 5894
+      "gitBlob": "4cc1ebe84a4725697728eb78a69538cea309849b",
+      "size": 6431
     },
     {
       "path": "Source/DX11Helper.h",
@@ -84,13 +84,13 @@
     },
     {
       "path": "Source/DX11VideoProcessor.cpp",
-      "gitBlob": "aca692ea4b8c91bea43c9f0728f3a0a73841d292",
-      "size": 172163
+      "gitBlob": "26d78f6ed000c53417f69c8d9c52b83031303cfd",
+      "size": 173376
     },
     {
       "path": "Source/DX11VideoProcessor.h",
-      "gitBlob": "6f158175b9be1ee5788fc8a68f0a9834136942e0",
-      "size": 14080
+      "gitBlob": "a0f85812690cb604247cd61470d2953de745d7dc",
+      "size": 14133
     },
     {
       "path": "Source/DX9Helper.cpp",
@@ -104,23 +104,23 @@
     },
     {
       "path": "Source/DX9VideoProcessor.cpp",
-      "gitBlob": "3d0f8fd43417b9b61469983da653cb60e7d0686f",
-      "size": 115491
+      "gitBlob": "645d885ddeee38eabe9e748ec702e77874f072de",
+      "size": 116369
     },
     {
       "path": "Source/DX9VideoProcessor.h",
-      "gitBlob": "da7aabc32a957a7e9efab232f5d55fc4ef5f432b",
-      "size": 8547
+      "gitBlob": "1804632fda89121216fedb30199aec0e85a1d8ed",
+      "size": 8688
     },
     {
       "path": "Source/DXVA2VP.cpp",
-      "gitBlob": "934c772275bc63be4b9a0a99797f89acb5d14472",
-      "size": 18433
+      "gitBlob": "9a5f6318b8a0adb47e9df613fe984e747bba0641",
+      "size": 27266
     },
     {
       "path": "Source/DXVA2VP.h",
-      "gitBlob": "ec7567105216acf812927a162d199dcd873d50b1",
-      "size": 6888
+      "gitBlob": "b700992b5cfd7e27520480fb5ecc398184d65c16",
+      "size": 7043
     },
     {
       "path": "Source/DisplayConfig.cpp",
@@ -139,8 +139,8 @@
     },
     {
       "path": "Source/Helper.cpp",
-      "gitBlob": "5a6fd5791b066799addb2bb6656ceee8376b735a",
-      "size": 48554
+      "gitBlob": "8d5276c2050990d69224909fa3f564b84fc59d47",
+      "size": 48479
     },
     {
       "path": "Source/Helper.h",
@@ -194,8 +194,8 @@
     },
     {
       "path": "Source/Shaders.cpp",
-      "gitBlob": "7f6944fe4aa922b11d92c55a4d589bf5f667bf7e",
-      "size": 30959
+      "gitBlob": "c152fb05f6b7853ca0b072a53b2f42ac2c90da3d",
+      "size": 31041
     },
     {
       "path": "Source/Shaders.h",
@@ -204,8 +204,8 @@
     },
     {
       "path": "Source/SubPic/DX11SubPic.cpp",
-      "gitBlob": "503c6052895072ae1d0e1d466b6a52fb4c887737",
-      "size": 16710
+      "gitBlob": "d3d4a42c30b1b098e43323673a3c00c1ccf54184",
+      "size": 16711
     },
     {
       "path": "Source/SubPic/DX11SubPic.h",
@@ -214,18 +214,18 @@
     },
     {
       "path": "Source/SubPic/DX9SubPic.cpp",
-      "gitBlob": "d3f4596fb1638346567112a3e9b482dfdb279b71",
-      "size": 11683
+      "gitBlob": "73eab05442778f9471ce4d969bb6ff150d5f3aeb",
+      "size": 11724
     },
     {
       "path": "Source/SubPic/DX9SubPic.h",
-      "gitBlob": "5c0400d6bf8a84cd37af8ac541ea273f88786883",
-      "size": 2280
+      "gitBlob": "a01456cbfed7d66e861fc966070f5202f6b208e7",
+      "size": 2306
     },
     {
       "path": "Source/SubPic/ISubPic.h",
-      "gitBlob": "5b66e66a3098dc584f69d83a254ecc9f80a40e13",
-      "size": 6072
+      "gitBlob": "3e597e72c5101429d895d7c228d972e1cede98f8",
+      "size": 6114
     },
     {
       "path": "Source/SubPic/SubPicImpl.cpp",
@@ -319,28 +319,28 @@
     },
     {
       "path": "Source/VideoProcessor.h",
-      "gitBlob": "08192b49cf2a5c69dd2eaaa948c47a5e6205dd2f",
-      "size": 12081
+      "gitBlob": "43850dc81d4da0335fb67ae47b50223e5883cd44",
+      "size": 12273
     },
     {
       "path": "Source/VideoRenderer.cpp",
-      "gitBlob": "81996ffe586044f5e6a51c1a1db386b93a1c888f",
-      "size": 54686
+      "gitBlob": "45b837acbc323c94633065bbc2f2ccbe57a8fc64",
+      "size": 56509
     },
     {
       "path": "Source/VideoRenderer.h",
-      "gitBlob": "7bc4fba80361e32602d9d53d7dd0832478f672e5",
-      "size": 14545
+      "gitBlob": "c94e9b3b0738d3c0fe1c4d890a4701ec0158579c",
+      "size": 14777
     },
     {
       "path": "Source/VideoRendererInputPin.cpp",
-      "gitBlob": "bd13305d03504a5f0218ad4ae553603810fe3075",
-      "size": 6468
+      "gitBlob": "71d33778c06cde2c17b78aabbaee7aad6ae48fc0",
+      "size": 6869
     },
     {
       "path": "Source/VideoRendererInputPin.h",
-      "gitBlob": "133a52ed7b8af00744750866e241e0f44158e1ba",
-      "size": 2518
+      "gitBlob": "12df4c33bd6e7f3627e2b6e357b2dac2deb962c1",
+      "size": 2636
     },
     {
       "path": "Source/csputils.cpp",
@@ -369,8 +369,8 @@
     },
     {
       "path": "Source/res/MpcVideoRenderer.rc2",
-      "gitBlob": "282a00d25e0cab14f8f65d2ef083ddb93e61b304",
-      "size": 11129
+      "gitBlob": "b0b155b1797fd8565480a578e42c6f6108e645da",
+      "size": 11228
     },
     {
       "path": "Source/res/dither32x32float16.bin",
@@ -379,8 +379,8 @@
     },
     {
       "path": "Source/resource.h",
-      "gitBlob": "3fefb378b6b8b91b81c22ed134c44f48f9bf976e",
-      "size": 7088
+      "gitBlob": "7f9ed184ee8a00f2b235c411477bf5c65372fff3",
+      "size": 7132
     },
     {
       "path": "Source/stdafx.cpp",

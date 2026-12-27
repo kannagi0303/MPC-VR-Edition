@@ -19,6 +19,7 @@
  */
 
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include <algorithm>
 #include "Depth/DecodedFrameLookahead.h"
 #include "Depth/DepthLookahead.h"
@@ -351,6 +352,7 @@ CMpcVideoRenderer::CMpcVideoRenderer(LPUNKNOWN pUnk, HRESULT* phr)
 		return;
 	}
 
+	vrstartup::Begin(this);
 	DLog(L"Windows {}", GetWindowsVersion());
 	DLog(GetNameAndVersion());
 
@@ -449,8 +451,6 @@ CMpcVideoRenderer::~CMpcVideoRenderer()
 
 	ReleaseEditionUiState();
 
-	UnregisterClassW(RendererWindowClassName, g_hInst);
-
 	if (m_hWndParentMain) {
 		RemoveParentWndProc(m_hWndParentMain);
 	}
@@ -459,12 +459,12 @@ CMpcVideoRenderer::~CMpcVideoRenderer()
 		PostMessageW(m_hWndParentMain, WM_SWITCH_FULLSCREEN, 0, 0);
 	}
 
+	const HWND detached = DetachRendererWindow(m_hWndWindow, this, m_VideoProcessor != nullptr);
 	m_VideoProcessor.reset();
+	CloseDetachedWindow(detached);
+	UnregisterClassW(RendererWindowClassName, g_hInst);
 
-	if (m_hWndWindow) {
-		::SendMessageW(m_hWndWindow, WM_CLOSE, 0, 0);
-	}
-
+	vrstartup::End(this);
 	g_nInstance--; // always decrement g_nInstance in the destructor
 }
 
@@ -594,15 +594,20 @@ HRESULT CMpcVideoRenderer::SetMediaType(const CMediaType *pmt)
 
 	auto inputPin = static_cast<CVideoRendererInputPin*>(m_pInputPin);
 	inputPin->ClearNewMediaType();
+	m_pProposedMT.reset();
 	if (!inputPin->FrameInVideoMem()) {
 		CMediaType mtNew(*pmt);
 		long ret = CalcImageSize(mtNew, true);
 
 		if (mtNew != mt) {
-			if (S_OK == m_pInputPin->GetConnected()->QueryAccept(&mtNew)) {
-				DLog(L"CMpcVideoRenderer::SetMediaType() : upstream filter accepted new media type. QueryAccept return S_OK");
-				inputPin->SetNewMediaType(mtNew);
-				m_bSetNewMediaTypeToInputPin = true;
+			// The new media type only takes effect through our allocator. Propose it when the upstream
+			// filter asks for our allocator (GetAllocator), or now if it already uses it (reconnection).
+			// A filter that passes its own buffers through, like the Smart Tee preview pin of a capture
+			// graph, never gets the proposal: it can't use it, and kswdmcap.ax divides by zero checking
+			// it for a capture device that reports CropAlignY = 0.
+			m_pProposedMT.reset(new CMediaType(mtNew));
+			if (inputPin->UsesCustomAllocator()) {
+				ProposeNewMediaType();
 			}
 		}
 	}
@@ -632,6 +637,39 @@ HRESULT CMpcVideoRenderer::SetMediaType(const CMediaType *pmt)
 	return S_OK;
 }
 
+static bool IsKsProxyPin(IPin* pPin)
+{
+	// IID_IKsPin from <ksproxy.h>, which only the pins of ksproxy.ax expose
+	static const GUID IID_IKsPin_ = { 0xb61178d1, 0xa2d9, 0x11cf, { 0x9e, 0x53, 0x00, 0xaa, 0x00, 0xa2, 0x16, 0xa1 } };
+	CComPtr<IUnknown> pKsPin;
+	return SUCCEEDED(pPin->QueryInterface(IID_IKsPin_, (void**)&pKsPin));
+}
+
+void CMpcVideoRenderer::ProposeNewMediaType()
+{
+	CAutoLock cVideoLock(&m_InterfaceLock);
+	CAutoLock cRendererLock(&m_RendererLock);
+
+	if (!m_pProposedMT) {
+		return;
+	}
+	std::unique_ptr<CMediaType> pMT = std::move(m_pProposedMT);
+
+	IPin* pConnected = m_pInputPin->GetConnected();
+	if (pConnected && IsKsProxyPin(pConnected)) {
+		// A capture pin of a WDM device (ksproxy) can use our allocator, but the driver fills the buffers at
+		// its own stride, so the proposal can't help. And kswdmcap.ax divides by zero checking it for a
+		// device that reports CropAlignY = 0.
+		DLog(L"CMpcVideoRenderer::ProposeNewMediaType() : upstream pin is a WDM capture pin, not proposed");
+		return;
+	}
+	if (pConnected && S_OK == pConnected->QueryAccept(pMT.get())) {
+		DLog(L"CMpcVideoRenderer::ProposeNewMediaType() : upstream filter accepted new media type. QueryAccept return S_OK");
+		static_cast<CVideoRendererInputPin*>(m_pInputPin)->SetNewMediaType(*pMT);
+		m_bSetNewMediaTypeToInputPin = true;
+	}
+}
+
 // The film's name is read here, once: the graph is being built on this thread and answers
 // at once. Asked again from InitMediaType, it was asked on the streaming thread too -- a
 // Dolby Vision film sets its media type again on its first picture -- with the renderer's
@@ -656,7 +694,7 @@ HRESULT CMpcVideoRenderer::DoRenderSample(IMediaSample* pSample)
 		// picture was presented. The overlay stays until OnVideoPresented().
 	}
 
-	if (m_Stepping && !(--m_Stepping)) {
+	if (m_Stepping.exchange(0)) {
 		this->NotifyEvent(EC_STEP_COMPLETE, 0, 0);
 	}
 
@@ -1071,21 +1109,6 @@ STDMETHODIMP CMpcVideoRenderer::GetPreferredAspectRatio(long *plAspectX, long *p
 	return S_OK;
 }
 
-static LRESULT CALLBACK WndProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
-{
-	CMpcVideoRenderer* pThis = reinterpret_cast <CMpcVideoRenderer*>(GetWindowLongPtrW(hwnd, 0));
-	if (!pThis) {
-		if ((uMsg != WM_NCCREATE)
-				|| (nullptr == (pThis = (CMpcVideoRenderer*)((LPCREATESTRUCTW)lParam)->lpCreateParams))) {
-			return DefWindowProcW(hwnd, uMsg, wParam, lParam);
-		}
-
-		SetWindowLongPtrW(hwnd, 0, reinterpret_cast<LONG_PTR>(pThis));
-	}
-
-	return pThis->OnReceiveMessage(hwnd, uMsg, wParam, lParam);
-}
-
 HRESULT CMpcVideoRenderer::Init(const bool bCreateWindow/* = false*/)
 {
 	CAutoLock cRendererLock(&m_RendererLock);
@@ -1121,7 +1144,7 @@ HRESULT CMpcVideoRenderer::Init(const bool bCreateWindow/* = false*/)
 			WNDCLASSEXW wc = { sizeof(wc) };
 			if (!GetClassInfoExW(g_hInst, RendererWindowClassName, &wc)) {
 				wc.style = CS_DBLCLKS | CS_HREDRAW | CS_VREDRAW;
-				wc.lpfnWndProc = WndProc;
+				wc.lpfnWndProc = RendererWindowProc;
 				wc.hInstance = g_hInst;
 				wc.lpszClassName = RendererWindowClassName;
 				wc.cbWndExtra = sizeof(CMpcVideoRenderer*); // pointer size
@@ -1141,14 +1164,11 @@ HRESULT CMpcVideoRenderer::Init(const bool bCreateWindow/* = false*/)
 			// not answer, the window is made here as it always was.
 			const bool bDisabled = hWndOld && !IsWindowEnabled(hWndOld);
 			if (hWndOld && GetWindowThreadProcessId(hWndOld, nullptr) != GetCurrentThreadId()) {
-				DWORD_PTR made = 0;
-				if (SendMessageTimeoutW(hWndOld, WM_VR_REMAKE, bDisabled, 0, SMTO_ABORTIFHUNG, 2000, &made)) {
-					m_hWndWindow = reinterpret_cast<HWND>(made);
-				}
+				m_hWndWindow = RemakeRendererWindow(hWndOld, bDisabled);
 				DLogIf(!m_hWndWindow, L"CMpcVideoRenderer::Init() : the window's thread did not make the new one");
 			}
 			if (hWndOld) {
-				::SendMessageW(hWndOld, WM_CLOSE, 0, 0);
+				CloseDetachedWindow(DetachRendererWindow(hWndOld, this));
 			}
 			if (!m_hWndWindow) {
 				m_hWndWindow = CreateVideoWindow(bDisabled);
@@ -1164,7 +1184,7 @@ HRESULT CMpcVideoRenderer::Init(const bool bCreateWindow/* = false*/)
 				SetWindowPos(m_hWndWindow, nullptr, m_windowRect.left, m_windowRect.top, m_windowRect.Width(), m_windowRect.Height(), SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
 			}
 		} else if (hWndOld) {
-			::SendMessageW(hWndOld, WM_CLOSE, 0, 0);
+			CloseDetachedWindow(DetachRendererWindow(hWndOld, this));
 		}
 	}
 
@@ -1187,7 +1207,7 @@ HRESULT CMpcVideoRenderer::Init(const bool bCreateWindow/* = false*/)
 // IVideoWindow
 STDMETHODIMP CMpcVideoRenderer::put_Owner(OAHWND Owner)
 {
-	if (Owner && m_hWndParent != (HWND)Owner) {
+	if (Owner && m_hWndParent != (HWND)Owner && m_pInputPin->GetConnected()) {
 		m_hWndParent = (HWND)Owner;
 		return Init(true);
 	}
@@ -1564,6 +1584,11 @@ STDMETHODIMP CMpcVideoRenderer::Flt_SetBool(LPCSTR field, bool value)
 		return S_OK;
 	}
 
+	if (!strcmp(field, "pgs_subtitles")) {
+		m_VideoProcessor->SetPGSSubtitles(value);
+		return S_OK;
+	}
+
 	return E_INVALIDARG;
 }
 
@@ -1901,7 +1926,7 @@ void CMpcVideoRenderer::DoAfterChangingDevice()
 	}
 }
 
-LRESULT CMpcVideoRenderer::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+std::optional<LRESULT> CMpcVideoRenderer::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
 {
 	if (const auto result = HandleEditionWindowMessage(hwnd, uMsg, wParam, lParam)) return *result;
 
@@ -1946,5 +1971,5 @@ LRESULT CMpcVideoRenderer::OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam,
 		}
 	}
 
-	return DefWindowProcW(hwnd, uMsg, wParam, lParam);
+	return {};
 }

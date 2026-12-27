@@ -11,6 +11,8 @@
 class CDepth final
 {
 public:
+    static void PrimeStartupShaders(bool depth, bool motion) noexcept;
+    static bool SharedMotionShadersReady() noexcept;
     static constexpr float NormalizedDepthSpan = 0.12f;
     struct Estimate {
         ID3D11ShaderResourceView* view = nullptr;

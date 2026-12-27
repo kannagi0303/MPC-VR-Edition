@@ -118,9 +118,9 @@ private:
     int m_requestedColorStrengths[5]{100,100,100,100,1};
     void ApplyEnhancementStrengths();
 
-	FILTER_STATE m_filterState = State_Stopped;
+	std::atomic<FILTER_STATE> m_filterState{State_Stopped};
 	bool m_bFlushing = false;
-	bool m_bValidBuffer = false;
+	std::atomic<bool> m_bValidBuffer{false};
 #include "Edition/RendererTimingState.inc"
 
 	HWND m_hWnd           = nullptr;
@@ -154,7 +154,7 @@ private:
 	bool m_bPrimaryDisplay = false;
 	DisplayConfig_t m_DisplayConfig = {};
 
-	int m_Stepping = 0;
+	std::atomic<int> m_Stepping{0};
 	REFERENCE_TIME m_rtStartTime = 0;
 
 	// VideoProcessor
@@ -185,6 +185,10 @@ private:
 	std::atomic_bool m_bDisplayModeChanging = false;
 
 	bool m_bSetNewMediaTypeToInputPin = false;
+	std::unique_ptr<CMediaType> m_pProposedMT; // media type with the stride we want, not yet proposed upstream
+
+	// Propose m_pProposedMT to the upstream filter; called when it will use our allocator.
+	void ProposeNewMediaType();
 
 	CComPtr<ISubPicProvider>  m_pSubPicProvider;
 	CComPtr<ISubPicQueue>     m_pSubPicQueue;
@@ -381,7 +385,7 @@ public:
 
 	CComPtr<ISubPic> GetSubPic(REFERENCE_TIME rtStart);
 
-	LRESULT OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
+	std::optional<LRESULT> OnReceiveMessage(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 
 	bool m_bExclusiveScreen = false;
 	bool m_bIsD3DFullscreen = false;

@@ -1,5 +1,6 @@
 ﻿// SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Times.h"
 #include "Mfg/CadenceTrace.h"
 #include "DlssSR.h"
@@ -419,16 +420,44 @@ struct CDlssSR::Session
 	}
 
 
+	// Worker only, after the old session has left the renderer. The private
+	// device owns NGX initialization. Transfer that ownership once, never
+	// cache a renderer, feature, parameter block, fence or picture globally.
+	void TakeRuntime(Session& old, ID3D11Device1* renderDevice, const std::stop_token& stop)
+	{
+		if (!old.background || !old.initialized || old.sizeFailed || !old.feature ||
+			old.device.p != renderDevice || !old.ngxFence || stop.stop_requested()) return;
+		// Same drain as ~Session. Never touch the playback immediate context.
+		if (!old.SignalNgx() || FAILED(old.ngxFence->SetEventOnCompletion(old.fenceValue, nullptr)) ||
+			old.ngxFence->GetCompletedValue() == UINT64_MAX ||
+			FAILED(old.ngxDevice->GetDeviceRemovedReason()) || FAILED(renderDevice->GetDeviceRemovedReason())) return;
+		std::lock_guard lock(NgxD3D11Lock);
+		if (stop.stop_requested()) return;
+		const auto release = NVSDK_NGX_D3D11_ReleaseFeature(old.feature);
+		old.feature = nullptr;
+		const auto destroy = NVSDK_NGX_D3D11_DestroyParameters(old.parameters);
+		old.parameters = nullptr;
+		if (NVSDK_NGX_FAILED(release) || NVSDK_NGX_FAILED(destroy)) return;
+		old.ngxContext->ClearState();
+		ngxDevice.Attach(old.ngxDevice.Detach());
+		ngxContext.Attach(old.ngxContext.Detach());
+		background = initialized = true;
+		old.initialized = false;
+		vrstartup::Mark(vrstartup::SrRuntimeReuse);
+	}
+
 	bool OpenInterop()
 	{
-		CComQIPtr<IDXGIDevice> dxgi(device.p);
-		CComPtr<IDXGIAdapter> adapter;
-		CComPtr<ID3D11Device> privateDevice;
-		if (!dxgi || FAILED(dxgi->GetAdapter(&adapter))) return false;
-		const auto level = device->GetFeatureLevel();
-		if (FAILED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
-			&level, 1, D3D11_SDK_VERSION, &privateDevice, nullptr, &ngxContext)) ||
-			FAILED(privateDevice.QueryInterface(&ngxDevice))) return false;
+		if (!ngxDevice) {
+			CComQIPtr<IDXGIDevice> dxgi(device.p);
+			CComPtr<IDXGIAdapter> adapter;
+			CComPtr<ID3D11Device> privateDevice;
+			if (!dxgi || FAILED(dxgi->GetAdapter(&adapter))) return false;
+			const auto level = device->GetFeatureLevel();
+			if (FAILED(D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0,
+				&level, 1, D3D11_SDK_VERSION, &privateDevice, nullptr, &ngxContext)) ||
+				FAILED(privateDevice.QueryInterface(&ngxDevice))) return false;
+		}
 
 		CComQIPtr<ID3D11Device5> device5(device.p), ngxDevice5(ngxDevice.p);
 		if (!device5 || !ngxDevice5 ||
@@ -462,7 +491,7 @@ struct CDlssSR::Session
 		return SUCCEEDED(opened);
 	}
 
-	bool Open(ID3D11Device1* renderDevice, bool async)
+	bool Open(ID3D11Device1* renderDevice, bool async, const std::stop_token& stop)
 	{
 		const auto directory = std::filesystem::path(NgxRuntime::EditionDir());
 		std::error_code error;
@@ -504,17 +533,28 @@ struct CDlssSR::Session
 		}
 		ContextStateScope scope(background ? nullptr : context.p, state);
 		std::lock_guard lock(NgxD3D11Lock);
+		// Another renderer can spend seconds inside Init while this worker
+		// waits for the lock. Do not start a second Init after cancellation.
+		if (stop.stop_requested()) return false;
+		if (initialized) return AcquireCapabilities();
 		const wchar_t* paths[] = {directory.c_str()};
 		NVSDK_NGX_FeatureCommonInfo info{};
 		info.PathListInfo.Path = paths;
 		info.PathListInfo.Length = 1;
+		vrstartup::Mark(vrstartup::SrInitBegin);
 		const auto result = NVSDK_NGX_D3D11_Init_with_ProjectID(
 			kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "MPC-VR-MFG", cache.c_str(), ngxDevice, &info);
+		vrstartup::Mark(vrstartup::SrInitEnd);
 		if (NVSDK_NGX_FAILED(result)) {
 			failure = std::format(L"Inactive (NGX init {:#x})", unsigned(result));
 			return false;
 		}
 		initialized = true;
+		return !stop.stop_requested() && AcquireCapabilities();
+	}
+
+	bool AcquireCapabilities() // NgxD3D11Lock held
+	{
 		int available = 0;
 		const auto caps = NVSDK_NGX_D3D11_GetCapabilityParameters(&parameters);
 		if (NVSDK_NGX_FAILED(caps) || !parameters ||
@@ -691,8 +731,10 @@ struct CDlssSR::Session
 		parameters->Set(NVSDK_NGX_Parameter_DLSS_Feature_Create_Flags,
 			basicFlags | int(NVSDK_NGX_DLSS_Feature_Flags_AutoExposure));
 		parameters->Set(NVSDK_NGX_Parameter_DLSS_Enable_Output_Subrects, 0);
+		vrstartup::Mark(vrstartup::SrCreateBegin);
 		auto result = NVSDK_NGX_D3D11_CreateFeature(ngxContext, NVSDK_NGX_Feature_SuperSampling, parameters, &feature);
 		if (NVSDK_NGX_FAILED(result) || !feature) {
+			vrstartup::Mark(vrstartup::SrRetry);
 			if (feature) {
 				NVSDK_NGX_D3D11_ReleaseFeature(feature);
 				feature = nullptr;
@@ -702,6 +744,7 @@ struct CDlssSR::Session
 		} else {
 			autoExposure = true;
 		}
+		vrstartup::Mark(vrstartup::SrCreateEnd);
 		if (NVSDK_NGX_FAILED(result) || !feature) {
 			failure = std::format(L"Inactive (NGX create {:#x})", unsigned(result));
 			return false;
@@ -993,7 +1036,15 @@ struct CDlssSR::Session
 struct CDlssSR::Preparation {
 	CComPtr<ID3D11Device1> device;
 	UINT width = 0, height = 0, outputWidth = 0, outputHeight = 0;
-	bool discard = false; // Accessed only under RendererLock.
+	// Only the renderer changes admission state. The worker only publishes
+	// its session, using finished as the release/acquire handoff.
+	bool discard = false;
+	bool speculative = false;
+	bool demanded = false;
+	bool Matches(ID3D11Device1* d, UINT w, UINT h, UINT outW, UINT outH) const {
+		return !discard && device.p == d && width == w && height == h &&
+			outputWidth == outW && outputHeight == outH;
+	}
 	std::unique_ptr<Session> session;
 	std::atomic<bool> finished{false};
 	std::jthread worker;
@@ -1002,6 +1053,13 @@ struct CDlssSR::Preparation {
 CDlssSR::CDlssSR() = default;
 CDlssSR::~CDlssSR()
 {
+	DeferPreparationCleanup();
+	m_preparation.reset();
+	m_session.reset();
+}
+
+void CDlssSR::DeferPreparationCleanup() noexcept
+{
     // UFE-5: a background NGX preparation can be inside a multi-second,
     // non-interruptible driver call. Joining that jthread on the DirectShow
     // graph thread would stall MPC-BE when switching videos or quitting.
@@ -1009,7 +1067,11 @@ CDlssSR::~CDlssSR()
     // let a self-contained cleanup thread join it and release its COM/NGX
     // resources. The cleanup thread pins this AX module until all code and
     // destructors have completed, avoiding unload/use-after-free races.
-    if (m_preparation && !m_preparation->finished.load(std::memory_order_acquire)) {
+    // CPU completion does not mean GPU completion. An unclaimed session
+    // can still wait on its NGX fence during destruction. Only inspect it
+    // after the worker has published its result.
+    if (m_preparation && (!m_preparation->finished.load(std::memory_order_acquire) ||
+            m_preparation->session)) {
         m_preparation->worker.request_stop();
         HMODULE module = nullptr;
         if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
@@ -1051,20 +1113,50 @@ CDlssSR::~CDlssSR()
             }
         }
     }
-    m_preparation.reset();
-    m_session.reset();
+}
+
+void CDlssSR::Prewarm(ID3D11Device1* device, UINT width, UINT height, UINT outputWidth, UINT outputHeight)
+{
+	// Do not evict a live session, consume a fallback, or supersede a job.
+	if (!device || !width || !height || !outputWidth || !outputHeight ||
+		width >= MaxOutputWidth || height >= MaxOutputHeight ||
+		m_session || m_preparation || m_unavailable || m_retrySmaller) return;
+	StartPreparation(nullptr, device, width, height, outputWidth, outputHeight, false, true);
+}
+
+void CDlssSR::CancelPrewarm()
+{
+	if (!m_preparation || !m_preparation->speculative || m_preparation->demanded ||
+		m_preparation->discard) return;
+	m_preparation->discard = true;
+	// Do not release a completed but unclaimed NGX session on the render
+	// thread. On cleanup dispatch failure the slot remains marked discarded.
+	DeferPreparationCleanup();
+	if (m_preparation && m_preparation->finished.load(std::memory_order_acquire) &&
+		!m_preparation->session) m_preparation.reset();
 }
 
 Tex2D_t* CDlssSR::Prepare(ID3D11Device1* device, UINT width, UINT height,
 	UINT outputWidth, UINT outputHeight, bool background)
 {
+    vrstartup::Mark(vrstartup::SrDemand);
 	if (m_preparation) {
+		bool matches = background && m_preparation->Matches(device, width, height, outputWidth, outputHeight);
+		if (m_preparation->speculative) {
+			if (matches && !m_preparation->demanded) {
+				// Preserve the ordinary first-call fallback even when the GPU
+				// finished early. Defer BindFlow to the next real SR request.
+				m_preparation->demanded = true;
+				return nullptr;
+			} else if (!matches) {
+				// Serialize replacement with the old worker. Skipping an
+				// obsolete job must not bind it or touch playback history.
+				m_preparation->discard = true;
+				m_preparation->worker.request_stop();
+			}
+		}
 		if (!m_preparation->finished.load(std::memory_order_acquire)) return nullptr;
 		const auto& prepared = m_preparation->session;
-		const bool matches = !m_preparation->discard && background &&
-			m_preparation->device.p == device && m_preparation->width == width &&
-			m_preparation->height == height && m_preparation->outputWidth == outputWidth &&
-			m_preparation->outputHeight == outputHeight;
 		if (matches && prepared && !prepared->sizeFailed) {
 			const auto completed = prepared->ngxFence->GetCompletedValue();
 			if (completed == UINT64_MAX) {
@@ -1074,6 +1166,9 @@ Tex2D_t* CDlssSR::Prepare(ID3D11Device1* device, UINT width, UINT height,
 				return nullptr;
 			}
 		}
+		// A speculative miss is not a playback failure. Retire the result
+		// and let the real request have its normal single preparation attempt.
+		if (m_preparation->speculative && (!prepared || prepared->sizeFailed)) matches = false;
 		if (!matches && prepared) {
 			auto retired = std::move(m_preparation->session);
 			m_preparation.reset();
@@ -1116,6 +1211,7 @@ Tex2D_t* CDlssSR::Prepare(ID3D11Device1* device, UINT width, UINT height,
 	}
 	if (!session.sizeFailed && !session.flowBound) {
 		const auto start = GetPreciseTick();
+        vrstartup::Mark(vrstartup::SrBind);
 		session.sizeFailed = !session.BindFlow();
 		const auto now = GetPreciseTick();
 		mfg::SourceCadenceTrace().Record("sr_bind_flow", now, -1, -1, 0, 0, 0, 0, 0, false, 0,
@@ -1126,13 +1222,15 @@ Tex2D_t* CDlssSR::Prepare(ID3D11Device1* device, UINT width, UINT height,
 		return nullptr;
 	}
 	m_failure.clear();
+    vrstartup::Mark(vrstartup::SrReady);
 	return &session.input;
 }
 
-bool CDlssSR::OpenSession(Session& session, ID3D11Device1* device, bool background)
+bool CDlssSR::OpenSession(Session& session, ID3D11Device1* device, bool background,
+	const std::stop_token& stop)
 {
 	const auto start = GetPreciseTick();
-	const bool opened = session.Open(device, background);
+	const bool opened = session.Open(device, background, stop);
 	const auto now = GetPreciseTick();
 	mfg::SourceCadenceTrace().Record("sr_open", now, -1, -1, 0, 0, 0, 0, 0, false, 0,
 		opened ? S_OK : E_FAIL, now - start);
@@ -1150,7 +1248,7 @@ void CDlssSR::CreateSession(Session& session, UINT width, UINT height, UINT outp
 }
 
 void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* device,
-	UINT width, UINT height, UINT outputWidth, UINT outputHeight, bool smallerOnly)
+	UINT width, UINT height, UINT outputWidth, UINT outputHeight, bool smallerOnly, bool speculative)
 {
 	// A session from Wait for Extended owns the playback immediate context.
 	// Retire that session on the serialized renderer path.
@@ -1159,6 +1257,9 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 	try {
 		// Any previous job was already finished before its result was taken.
 		auto job = std::make_unique<Preparation>();
+		job->speculative = speculative;
+        vrstartup::Mark(vrstartup::SrStart);
+        if (speculative) vrstartup::Mark(vrstartup::SrPrime);
 		job->device = device;
 		job->width = width;
 		job->height = height;
@@ -1167,12 +1268,16 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 		job->session = std::move(retired);
 		job->worker = std::jthread([pending = job.get(), smallerOnly](std::stop_token stop) {
 			const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-			pending->session.reset();
 			if (pending->device && SUCCEEDED(com) && !stop.stop_requested()) {
 				try {
+					auto previous = std::move(pending->session);
 					pending->session = std::make_unique<Session>();
 					auto& session = *pending->session;
-					if (OpenSession(session, pending->device, true)) {
+                    vrstartup::Mark(vrstartup::SrWorker);
+					if (previous) session.TakeRuntime(*previous, pending->device, stop);
+					previous.reset();
+					if (!stop.stop_requested() && OpenSession(session, pending->device, true, stop)) {
+						vrstartup::Mark(vrstartup::SrOpened);
                     // An in-flight NGX call cannot be interrupted. However,
                     // do not start another expensive call once cancellation
                     // has been observed between initialization stages.
@@ -1191,6 +1296,7 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 					}
 					// Retain the request key even when init failed so the same
 					// input cannot repeatedly launch preparation.
+                    if (!session.sizeFailed && !stop.stop_requested()) vrstartup::Mark(vrstartup::SrCreated);
 					session.device = pending->device;
 					session.background = true;
 					session.requestedInputWidth = pending->width;
@@ -1200,13 +1306,16 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 				} catch (...) {
 					pending->session.reset();
 				}
+			} else {
+				pending->session.reset();
 			}
 			if (SUCCEEDED(com)) CoUninitialize();
 			pending->finished.store(true, std::memory_order_release);
 		});
 		m_preparation = std::move(job);
-		m_failure.clear();
+		if (!speculative) m_failure.clear();
 	} catch (const std::exception&) {
+		if (speculative) return;
 		m_unavailable = true;
 		m_failure = L"Inactive (DLSS SR background preparation unavailable)";
 	}
@@ -1257,6 +1366,10 @@ Tex2D_t* CDlssSR::Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, 
 		session.sizeFailed = true;
 		return nullptr;
 	}
+    vrstartup::Mark(vrstartup::SrOutput);
+    vrstartup::Applied(vrstartup::SrPtsPresent, pts);
+    if (m_session->depthActive) vrstartup::Applied(vrstartup::DepthPtsPresent, pts);
+    if (m_session->depthActive) vrstartup::Mark(vrstartup::DepthSr);
 	return &m_session->output;
 }
 
@@ -1275,7 +1388,10 @@ void CDlssSR::Reset()
 	m_unavailable = false;
 	m_failure.clear();
 	m_retrySmaller = false;
-	if (m_preparation) m_preparation->discard = true;
+	if (m_preparation) {
+		m_preparation->discard = true;
+		m_preparation->worker.request_stop();
+	}
 	if (m_session && m_session->background) {
 		StartPreparation(std::move(m_session), nullptr, 0, 0, 0, 0, false);
 	} else {
@@ -1285,7 +1401,8 @@ void CDlssSR::Reset()
 
 bool CDlssSR::Preparing() const
 {
-	return m_preparation && m_preparation->device && !m_preparation->discard;
+	return m_preparation && m_preparation->device && !m_preparation->discard &&
+		(!m_preparation->speculative || m_preparation->demanded);
 }
 
 bool CDlssSR::Active() const

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Session.h"
 #include "FlowInterpolation.h"
 #include "Runtime.h"
@@ -335,7 +336,12 @@ struct Session::Impl {
             break;
         }
     }
+    void CheckStartup() const {
+        if (cancellation && cancellation->Cancelled())
+            throw std::runtime_error("MFG startup cancelled");
+    }
     void CreateResources(ID3D11Device1* d,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset,bool useFlow) {
+        CheckStartup();
         flowOnly = useFlow;
         device11=d;sourceW=desc.Width;sourceH=desc.Height;
         w=sourceW;h=sourceH;
@@ -356,6 +362,7 @@ struct Session::Impl {
         Check(device11.As(&device5));
         ComPtr<IDXGIDevice> dxgi;ComPtr<IDXGIAdapter> adapter;Check(device11.As(&dxgi));Check(dxgi->GetAdapter(&adapter));
         Check(D3D12CreateDevice(adapter.Get(),D3D_FEATURE_LEVEL_11_0,IID_PPV_ARGS(&device12)));
+        CheckStartup();
         D3D12_COMMAND_QUEUE_DESC q{};Check(device12->CreateCommandQueue(&q,IID_PPV_ARGS(&queue)));
         Check(device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT,IID_PPV_ARGS(&allocator)));
         Check(device12->CreateCommandList(0,D3D12_COMMAND_LIST_TYPE_DIRECT,allocator.Get(),nullptr,IID_PPV_ARGS(&list)));
@@ -372,7 +379,14 @@ struct Session::Impl {
         open11(presentFence.Get(),presentFence11);
         event=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!event) throw std::runtime_error("MFG fence event failed");
         const auto ngxFormat=format==DXGI_FORMAT_R10G10B10A2_UNORM?format:DXGI_FORMAT_R8G8B8A8_UNORM;
-        if(!FlowOnly() && (!runtime.Open(device12.Get()) || !runtime.Create(list.Get(),w,h,ngxFormat,preset))) throw std::runtime_error("NGX open/create failed");
+        if (!FlowOnly()) {
+            CheckStartup();
+            if (!runtime.Open(device12.Get())) throw std::runtime_error("NGX open failed");
+            CheckStartup();
+            if (!runtime.Create(list.Get(),w,h,ngxFormat,preset)) throw std::runtime_error("NGX create failed");
+        }
+        // Submit any recorded NGX work. Cancellation interrupts the CPU wait
+        // but the session still owns all resources until Safe() succeeds.
         if(!Submit()) throw std::runtime_error("MFG GPU create timed out");
         // Create one full-resolution snapshot for each outstanding real frame;
         // only NGX-related textures are reduced.  The same snapshot is sampled
@@ -389,6 +403,7 @@ struct Session::Impl {
             originalDesc.MiscFlags=D3D11_RESOURCE_MISC_SHARED_NTHANDLE|D3D11_RESOURCE_MISC_SHARED;
         }
         for(unsigned bankIndex=0;bankIndex<activeBanks;++bankIndex) {
+            CheckStartup();
             auto& bank=banks[bankIndex];
             bank.original=NewOriginal();
             bank.real.Create(device12.Get(),d,w,h,ngxFormat,false);
@@ -410,6 +425,7 @@ struct Session::Impl {
             zero=Buffer(device12.Get(),4,D3D12_HEAP_TYPE_UPLOAD,D3D12_RESOURCE_STATE_GENERIC_READ);
             void* data=nullptr;D3D12_RANGE empty{0,0};Check(zero->Map(0,&empty,&data));memset(data,0,4);zero->Unmap(0,nullptr);
         }
+        CheckStartup();
         const D3D_FEATURE_LEVEL fl[]={D3D_FEATURE_LEVEL_11_0};D3D_FEATURE_LEVEL chosen{};
         Check(d->CreateDeviceContextState(0,fl,1,D3D11_SDK_VERSION,__uuidof(ID3D11Device1),&chosen,&state));
         ComPtr<ID3DBlob> code,error;
@@ -436,6 +452,7 @@ struct Session::Impl {
         const auto settingLength = GetEnvironmentVariableW(L"MPCVR_MFG_LETTERBOX", letterboxSetting, _countof(letterboxSetting));
         detectBars = (format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
             (settingLength != 1 || letterboxSetting[0] != L'0');
+        CheckStartup();
         Check(letterbox.Init(d, h));
         letterboxTrace.Init(d);
         for (unsigned i = 0; i < activeBanks; ++i)
@@ -455,6 +472,7 @@ struct Session::Impl {
     }
     void Init(ID3D11Device1* d,ID3D11DeviceContext1* c,const D3D11_TEXTURE2D_DESC& desc,bool nativeSharedOriginals,unsigned char preset, bool useFlow) {
         CreateResources(d, desc, nativeSharedOriginals,preset,useFlow);
+        CheckStartup();
         BindContext(c);
     }
     bool Matches(ID3D11Device1* device, const D3D11_TEXTURE2D_DESC& desc) const {
@@ -760,6 +778,10 @@ struct Session::Impl {
             accepted = EvaluateMfg(bank,hasFlow,reset || inputsChanged);
         }
         if(!SubmitBank(bank)) throw std::runtime_error("MFG GPU evaluate timed out");
+        if (bank.valid && accepted && bank.generatedCount) {
+            vrstartup::Mark(vrstartup::MfgGenerated);
+            if (!FlowOnly() && depthActive) vrstartup::Mark(vrstartup::DepthMfg);
+        }
         if(!FlowOnly() && bank.valid && depth && depth->applyDepth) depth->source.RecordMfgSubmission(depthActive);
         // The producer no longer waits for D3D12 completion when asynchronous.
         // Only generated surfaces are gated by the completion fence. Originals
@@ -787,7 +809,17 @@ struct Session::WarmupJob {
     std::unique_ptr<Impl> result;
     std::wstring failure;
     std::atomic<bool> done{false};
-    std::atomic<bool> abandon{false};
+    // A seek can reuse the same warmup. Only retirement cancels this ticket.
+    const mpcvr::edition::PlaybackCancellation::Ticket stop =
+        std::make_shared<mpcvr::edition::CancellationSignal>();
+    bool usesRuntime = false;
+    static bool RuntimeRetiring() {
+        // NGX ownership is exclusive until the old worker releases its session.
+        // Retry on another source frame instead of permanently failing Open().
+        std::lock_guard guard(s_retiredWarmupMutex);
+        return std::any_of(s_retiredWarmups.begin(), s_retiredWarmups.end(),
+            [](const auto& job) { return job->usesRuntime; });
+    }
     // Normal paths join. Final renderer teardown may detach after pinning the module.
     std::jthread worker;
 };
@@ -804,7 +836,6 @@ void Session::ReapRetiredWarmups() {
 
 void Session::RetireWarmup(std::unique_ptr<WarmupJob> job) {
     if (!job) return;
-    job->abandon.store(true, std::memory_order_release);
     if (job->worker.joinable()) job->worker.detach();
     std::lock_guard guard(s_retiredWarmupMutex);
     std::erase_if(s_retiredWarmups, [](const auto& old) {
@@ -813,7 +844,8 @@ void Session::RetireWarmup(std::unique_ptr<WarmupJob> job) {
     s_retiredWarmups.emplace_back(std::move(job));
 }
 
-Session::Session()=default;Session::~Session(){Reset();}
+Session::Session()=default;
+Session::~Session(){FastShutdown();}
 bool Session::PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context, ID3D11Texture2D* image)
 {
     ReapRetiredWarmups();
@@ -835,8 +867,10 @@ bool Session::PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context, I
                 }
                 // NVOFA needs the playback immediate context. Bind it on
                 // the render thread after background D3D12 initialization.
+                vrstartup::Mark(vrstartup::MfgBind);
                 job->result->BindContext(context);
                 impl_ = std::move(job->result);
+                vrstartup::Mark(vrstartup::MfgReady);
                 status_ = L"MFG: resources prepared during playback";
             } catch (const std::exception& e) {
                 const std::string what = e.what();
@@ -846,13 +880,16 @@ bool Session::PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context, I
             return true;
         }
     }
+    if (!flowOnly_ && WarmupJob::RuntimeRetiring()) return false;
     {
         std::lock_guard guard(Impl::retiredMutex);
         std::erase_if(Impl::retired, [](const auto& old) { return old->Safe(); });
         if (!Impl::retired.empty()) return false;
     }
     try {
+        vrstartup::Mark(vrstartup::MfgStart);
         auto job = std::make_unique<WarmupJob>();
+        job->usesRuntime = !flowOnly_;
         job->device = device;
         job->desc = desc;
         job->worker = std::jthread([pending = job.get(), preset = preset_, useFlow = flowOnly_] {
@@ -860,8 +897,12 @@ bool Session::PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context, I
             std::unique_ptr<Impl> next;
             try {
                 next = std::make_unique<Impl>();
+                next->cancellation = pending->stop;
+                vrstartup::Mark(vrstartup::MfgWorker);
                 next->CreateResources(pending->device.Get(), pending->desc, false, preset, useFlow);
-                if (!pending->abandon.load(std::memory_order_acquire)) {
+                next->cancellation.reset();
+                vrstartup::Mark(vrstartup::MfgResources);
+                if (!pending->stop->Cancelled()) {
                     pending->result = std::move(next);
                 } else if (next && !next->Safe()) {
                     std::lock_guard guard(Impl::retiredMutex);
@@ -871,7 +912,7 @@ bool Session::PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context, I
                 }
             } catch (const std::exception& e) {
                 const std::string what = e.what();
-                if (!pending->abandon.load(std::memory_order_relaxed))
+                if (!pending->stop->Cancelled())
                     pending->failure.assign(what.begin(), what.end());
                 if (next && !next->Safe()) {
                     std::lock_guard guard(Impl::retiredMutex);
@@ -923,6 +964,7 @@ bool Session::Warmup(ID3D11Device1* device, ID3D11DeviceContext1* context,
         warmup_.reset();
     }
     if(impl_) Reset();
+    if (!flowOnly_ && WarmupJob::RuntimeRetiring()) return false;
     std::unique_ptr<Impl> next;
     try {
         // A retired session may still own GPU resources. Never stall graph
@@ -982,6 +1024,7 @@ void Session::Reset() {
 }
 void Session::FastShutdown() {
     if (warmup_) {
+        warmup_->stop->Cancel();
         if (warmup_->done.load(std::memory_order_acquire)) {
             warmup_.reset();
         } else if (PinModuleForBackgroundShutdown()) {
@@ -1008,6 +1051,8 @@ bool Session::Generate(ID3D11Device1* device,ID3D11DeviceContext1* context,ID3D1
     if(impl_&&!impl_->Matches(device, desc)) Reset();
     try {
         if(!impl_) {
+            ReapRetiredWarmups();
+            if (!flowOnly_ && WarmupJob::RuntimeRetiring()) return false;
             {
                 std::lock_guard guard(Impl::retiredMutex);
                 std::erase_if(Impl::retired,[](const auto& old){return old->Safe();});

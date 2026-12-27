@@ -19,11 +19,13 @@
 */
 
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Helper.h"
 #include "Times.h"
 #include "DX11VideoProcessor.h"
 #include "VideoRenderer.h"
 #include "Edition/VideoFrame.h"
+#include "Edition/OptionalColorWork.h"
 #include <utility>
 
 namespace {
@@ -56,6 +58,40 @@ bool TryAdoptCompletedColorOutput(Tex2D_t& target, Tex2D_t& scratch,
     std::swap(target, scratch);
     return true;
 }
+}
+
+void CDX11VideoProcessor::CancelStartupPrime()
+{
+    m_startupPresented = false;
+    m_srPrimeAttempted = false;
+    m_dlssSR.CancelPrewarm();
+}
+
+bool CDX11VideoProcessor::CanPrimeSr(REFERENCE_TIME sourceTime)
+{
+    vrstartup::Mark(vrstartup::PrimeCheck);
+    if (m_srPrimeAttempted || !m_startupPresented || m_fastShutdown ||
+        m_resizePending || m_pFilter->m_Stepping ||
+        m_pFilter->m_completedSegmentRate != 1.0 || m_completedPresentFairness.Active() ||
+        !m_completedBatches.empty() || !m_mfg.HasWarmupJob() ||
+        !CDepth::SharedMotionShadersReady()) return false;
+
+    // Only read existing timing and fence state. Never move a deadline,
+    // claim a present permit or wait for the queue to fill for speculative SR.
+    CRefTime stream;
+    if (FAILED(m_pFilter->StreamTime(stream))) return false;
+    const auto done = m_completedFence ? m_completedFence->GetCompletedValue() : 0;
+    if (done == UINT64_MAX || done > m_completedFenceValue) return false;
+    vrstartup::Mark(vrstartup::PrimeSlack);
+    if (m_completedFrames.empty())
+        return edition::color_work::MayPrime(sourceTime + m_rtVideoDelay -
+            REFERENCE_TIME(stream) - 30'000, m_completedFenceValue - done);
+    if (!m_completedFence) return false;
+    const auto& head = m_completedFrames.front();
+    if (head.fence > done) return false;
+    const auto lead = REFERENCE_TIME((std::max)(1.5, m_completedDisplayPacing.LeadMs()) * 10'000);
+    return edition::color_work::MayPrime(head.due - REFERENCE_TIME(stream) -
+        CompletedBackBufferLead(head, lead), m_completedFenceValue - done);
 }
 
 // Prepare source projection, buffered-frame routing and the target without
@@ -148,13 +184,14 @@ std::optional<HRESULT> CDX11VideoProcessor::PrepareEditionRender(edition::VideoF
 std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Texture2D>& pBackBuffer,
 	const edition::VideoFrame& frame, HRESULT& hr)
 {
-    if (m_pFilter->m_playbackCancel.Capture()->Cancelled()) return S_OK;
+    const auto ticket = m_pFilter->m_playbackCancel.Capture();
+    if (ticket->Cancelled()) return S_OK;
     m_adaptiveTone.sourceToneBeforeUpscale=false; // FA-03B: each original has its own decision
     PrepareOptionalColorBytecode(); // FA-02: CPU-only, independent of GPU warmup admission
 	const auto& [field, frameStartTime, mfgEnabledForRate, detached, completedVideoOnly,
 		second, wantsProjection, projected, sourceReady,
 		frameSource, outputPicture, processingRect] = frame;
-	const bool playFirst = !m_pFilter->m_Sets.bWaitForExtendedStartup;
+	const bool playFirst = !m_pFilter->WaitForExtendedStartup();
 	const bool wantSr = sourceReady && CanDlssSRUpscale(frameSource, processingRect, projected);
 	if (projected && field && frameStartTime >= 0) {
 		if (MfgFrameAnalysisEligible()) {
@@ -165,21 +202,43 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
 				frameSource, frameSource.Size(), frameStartTime);
 		}
 	}
+	if (ticket->Cancelled()) return S_OK;
 	const bool warmDepth = (UsesDepthMfg() && MfgDepthSourceEligible()) ||
 		(UsesDepthSr() && wantSr);
 	if (field && frameStartTime != INVALID_TIME && warmDepth && (playFirst || mfgEnabledForRate)) {
 		m_depth.Prepare(m_pDevice);
 	}
+	if (ticket->Cancelled()) return S_OK;
 	const bool canEnhance = !playFirst || (m_startupHasPicture && (!warmDepth || !m_depth.Loading()));
 	const bool pausedMfg = sourceReady && mfgEnabledForRate && field && frameStartTime != INVALID_TIME &&
 		m_pFilter->m_filterState == State_Paused && !m_pPSHalfOUtoInterlace &&
 		!m_mfg.Failed();
 	const bool prerollMfg = pausedMfg && !playFirst;
+	// The Wait preroll may spend seconds in synchronous NGX. Start the
+	// model worker first, but keep image analysis on real original PTS.
+	if (!playFirst && field && sourceReady && !m_startupHasPicture &&
+		m_pFilter->m_filterState == State_Paused && !m_svdLutRawTest.attempted &&
+		m_pFilter->m_videoEnhancement.load() && SourceToneEligible() &&
+		VideoEnhancementMayStart(false) && !ticket->Cancelled())
+		StartSvdLutRawTest();
 	const bool canQueueMfg = sourceReady && mfgEnabledForRate && field && frameStartTime != INVALID_TIME &&
 		m_pFilter->m_filterState == State_Running && !m_pFilter->m_bClockStalled && !m_pPSHalfOUtoInterlace;
 	const bool prepareMfg = canQueueMfg || pausedMfg;
 	auto mfgReady = [&](ID3D11Texture2D* input) {
-		return !playFirst || m_mfg.PollWarmup(m_pDevice, m_pDeviceContext, input);
+		// If Wait preroll was shorter than the worker, collect its result
+		// without launching a second session or joining under RendererLock.
+		return (!playFirst && (prerollMfg || !m_mfg.HasWarmupJob())) ||
+			m_mfg.PollWarmup(m_pDevice, m_pDeviceContext, input);
+	};
+	const auto overlapWaitSr = [&](ID3D11Texture2D* input) {
+		// Prepare only private MFG resources while the first synchronous SR
+		// request runs. The existing Warmup call still owns context binding.
+		if (prerollMfg && wantSr && input && !m_startupHasPicture &&
+			!m_mfg.InputSize().cx && !m_mfg.HasWarmupJob() && !m_dlssSR.Active() &&
+			!m_fastShutdown && !ticket->Cancelled()) {
+			m_mfg.SetCancellation(ticket);
+			m_mfg.PollWarmup(m_pDevice, m_pDeviceContext, input);
+		}
 	};
 	bool useMfg = canQueueMfg && canEnhance;
     if (useMfg && m_completingSample && !wantsProjection && !projected &&
@@ -201,9 +260,21 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
     // Native-size DLAA can be evaluated after MFG without an enlargement.
     const bool postNativeDlaa = postDlssSRCandidate &&
         processingRect.Size() == frameSource.Size();
+    // Extend only post-SR to the portrait equivalent of 2560x1440.
+    // MfgPostUpscaleRequested still honors the explicit height cap.
+    const bool portraitSr = postDlssSRCandidate && frameSource.Width() <= 1440 &&
+        frameSource.Height() <= 2560 && frameSource.Height() > frameSource.Width();
+    const auto primeSr = [&](const CRect& destination) {
+        if (!playFirst || !canQueueMfg || !canEnhance || ticket->Cancelled() ||
+            !CanPrimeSr(frameStartTime)) return;
+        m_srPrimeAttempted = true;
+        m_dlssSR.Prewarm(m_pDevice, frameSource.Width(), frameSource.Height(),
+            destination.Width(), destination.Height());
+        if (ticket->Cancelled()) m_dlssSR.CancelPrewarm();
+    };
 	const bool nativeMfg = prepareMfg && (!m_resizePending || detached) && !m_mfg.Failed() &&
 		!m_mfgPresentFailed.load(std::memory_order_relaxed) && (completedVideoOnly || projected || !m_renderRect.IsRectEmpty()) &&
-		!frameSource.IsRectEmpty() && (frameSource.Height() <= 1440 || postNativeDlaa) &&
+		!frameSource.IsRectEmpty() && (frameSource.Height() <= 1440 || portraitSr || postNativeDlaa) &&
 		((processingRect.Width() > frameSource.Width() && processingRect.Height() > frameSource.Height()) || postNativeDlaa) &&
 		((!m_bInterlaced && !m_bDoubleFrames && m_SampleFormat == D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE) || postDlssSRCandidate) &&
 		m_iRotation == 0 && !m_bFlip &&
@@ -212,6 +283,18 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
 		GetPostScaleSteps() == 0 &&
 		m_SwapChainFmt == DXGI_FORMAT_B8G8R8A8_UNORM &&
 		(projected || (m_D3D11VP.IsReady() ? m_D3D11OutputFmt : m_InternalTexFmt) == DXGI_FORMAT_B8G8R8A8_UNORM);
+    if (vrstartup::Pending(vrstartup::RouteMfg) && canQueueMfg && !m_resizePending && m_startupPresented) {
+        vrstartup::Mark(vrstartup::RouteMfg);
+        if (wantSr) vrstartup::Mark(vrstartup::RouteWantSr);
+        if (postDlssSRCandidate) vrstartup::Mark(vrstartup::RoutePostSr);
+        if (nativeMfg) vrstartup::Mark(vrstartup::RouteNative);
+        if (frameSource.Height() > 1440) vrstartup::Mark(vrstartup::RouteLarge);
+        if (processingRect.Size() == frameSource.Size()) vrstartup::Mark(vrstartup::RouteEqual);
+        if (m_SwapChainFmt != DXGI_FORMAT_B8G8R8A8_UNORM ||
+            (!projected && (m_D3D11VP.IsReady() ? m_D3D11OutputFmt : m_InternalTexFmt) != DXGI_FORMAT_B8G8R8A8_UNORM))
+            vrstartup::Mark(vrstartup::RouteFormat);
+        if (GetPostScaleSteps() != 0) vrstartup::Mark(vrstartup::RoutePostSteps);
+    }
 	if (nativeMfg) {
 		// No global preference changes: MPC-VR's normal VP/VSR settings remain
 		// authoritative.  Set MPCVR_MFG_NATIVE_INPUT=0 to A/B the legacy path.
@@ -227,12 +310,18 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
                 frameSource.Width(), frameSource.Height(), Tex2D_DefaultShaderRTarget)));
         if (nativeWarmupSelected) {
             nativeWarmupPending = !mfgReady(nativeInput.pTexture);
+            if (ticket->Cancelled()) return S_OK;
             m_extendedStartupPending |= nativeWarmupPending;
+            if (nativeWarmupPending && postDlssSRCandidate) primeSr(processingRect);
+            if (ticket->Cancelled()) return S_OK;
             if (postDlssSRCandidate && prerollMfg) {
+                overlapWaitSr(nativeInput.pTexture);
+                if (ticket->Cancelled()) return S_OK;
                 const CRect nativeRect(0, 0, frameSource.Width(), frameSource.Height());
                 PrepareDlssSR(nativeRect, processingRect, true);
             }
         }
+        if (ticket->Cancelled()) return S_OK;
         if (nativeWarmupSelected &&
             !nativeWarmupPending && (prerollMfg || (useMfg && !m_mfg.Failed()))) {
             const CRect nativeRect(0, 0, frameSource.Width(), frameSource.Height());
@@ -258,7 +347,6 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
                 if (prerollMfg) {
                     // Create the NGX feature/flow/banks while the DirectShow
                     // clock is still stopped. Never enqueue a preroll frame.
-                    const auto ticket = m_pFilter->m_playbackCancel.Capture();
                     if (!ticket->Cancelled()) {
                         m_mfg.SetCancellation(ticket);
                         m_mfg.Warmup(m_pDevice, m_pDeviceContext, nativeInput.pTexture, 2);
@@ -283,16 +371,25 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
 		? m_rtStart + (second ? m_sampleDuration / 2 : 0)
 		: frameStartTime;
 	auto processPicture = [&](ID3D11Texture2D* target, const CRect& rect, CTex2DRing* postScale) {
+		if (ticket->Cancelled()) return S_FALSE;
         m_adaptiveTone.sourceToneBeforeUpscale=false; // retry must not inherit a prior draw decision
 		const bool canWarm = !nativeWarmupSelected && prepareMfg && (!m_resizePending || postScale);
 		const bool ready = !nativeWarmupPending && (!canWarm || mfgReady(target));
+        if (canWarm && !ready && wantSr && CanDlssSRUpscale(frameSource, rect, projected))
+            primeSr(rect);
+		if (ticket->Cancelled()) return S_FALSE;
 		m_extendedStartupPending |= playFirst && !ready;
 		useMfg = !nativeWarmupSelected && canQueueMfg && canEnhance && ready;
 		const bool srAfterNativeMfg = nativeWarmupSelected && postDlssSRCandidate &&
 			(prerollMfg || (playFirst && !m_mfg.Failed()));
 		const bool allowSr = sourceReady && canEnhance && ready && !srAfterNativeMfg && (field || !projected);
+		if (prerollMfg && allowSr && canWarm) overlapWaitSr(target);
+		if (ticket->Cancelled()) return S_FALSE;
 		const auto result = Process(target, frameSource, rect, second, allowSr, timestamp, postScale,
 			&overlayInputHandled, projected ? &m_jvrFrame : nullptr);
+        if (playFirst && ready && canEnhance && !m_extendedStartupPending &&
+            m_dlssSR.Preparing() && !ticket->Cancelled())
+            PrimeSvdLutForSr();
 		m_extendedStartupPending |= playFirst && m_dlssSR.Preparing();
 		return result;
 	};
@@ -315,6 +412,7 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
 		}
 	}
 
+	if (ticket->Cancelled()) return S_OK;
 	// Legacy pre-MFG path: preroll the same full/display-sized input that
 	// the running producer will use, without starting its presentation thread.
 	const bool videoOnlyInput = videoOnly || completedVideoOnly;
@@ -322,7 +420,6 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
 	    !m_mfg.InputSize().cx) {
 		auto* mfgInput = videoOnly ? m_processingTexture.pTexture.p : pBackBuffer.p;
         if (mfgInput) {
-            const auto ticket = m_pFilter->m_playbackCancel.Capture();
             if (!ticket->Cancelled()) {
                 m_mfg.SetCancellation(ticket);
                 m_mfg.Warmup(m_pDevice, m_pDeviceContext, mfgInput, 2);

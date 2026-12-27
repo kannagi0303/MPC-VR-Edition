@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
   "repository": "https://github.com/Aleksoid1978/VideoRenderer",
-  "tag": "0.11.1",
-  "tagObject": "2d8d9de66b8c1d66987f9966fcc93a59991b0275",
-  "commit": "6be828bfc415aa72286862e6e262eb652abd9a53",
-  "sourceVersion": "0.11.1",
-  "editionDeclaredProductVersion": "0.11.1.2636",
-  "referenceVerifiedOn": "2026-11-19",
+  "tag": "0.11.3",
+  "tagObject": "635632e72a84ab678ae1cee4c7787231314f1b16",
+  "commit": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+  "sourceVersion": "0.11.3",
+  "editionDeclaredProductVersion": "0.11.3.2674",
+  "referenceVerifiedOn": "2026-12-27",
   "editionAncestryVerified": false
 }

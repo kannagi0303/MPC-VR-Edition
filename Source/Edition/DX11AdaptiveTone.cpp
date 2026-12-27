@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 // [AT-03-FIX01 | 2026-11-25 11:44 +08:00] Native renderer header prerequisites.
 #include "Helper.h"
 #include "DX11VideoProcessor.h"
@@ -56,6 +57,7 @@ void CDX11VideoProcessor::ResetAdaptiveTone(bool release) {
 void CDX11VideoProcessor::StartAdaptiveToneShader() {
     auto& a=m_adaptiveTone;
     if(a.job || a.shader || a.shaderFailed) return;
+    vrstartup::Mark(vrstartup::ToneStart);
     if(!PinAdaptiveToneModule()){a.shaderFailed=true;return;}
     // [FA-02 | 2026-11-25 14:36 +08:00] CPU bytecode survives device and video changes.
     try {
@@ -70,6 +72,7 @@ void CDX11VideoProcessor::StartAdaptiveToneShader() {
                 try { CompileShader(AdaptiveToneThumbnail,nullptr,"ps_5_0",&job->sampleCode); } catch(...) {}
                 job->sampleReady.store(true,std::memory_order_release);
                 try { CompileShader(std::string(AdaptiveToneShader)+AdaptiveToneStandalone,nullptr,"ps_5_0",&job->code); } catch(...) {}
+                if (job->code) vrstartup::Mark(vrstartup::ToneCode);
                 job->ready.store(true,std::memory_order_release);
             }).detach();
             return job;
@@ -79,7 +82,7 @@ void CDX11VideoProcessor::StartAdaptiveToneShader() {
 }
 bool CDX11VideoProcessor::AdaptiveToneCaptureAllowed(REFERENCE_TIME pts,bool buffered) {
     const auto& a=m_adaptiveTone;
-    return OptionalColorSupported() && pts>=0 && m_pFilter->m_filterState==State_Running &&
+    return OptionalColorSupported() && pts>=0 && (m_waitColorCapture || m_pFilter->m_filterState==State_Running) &&
         !m_pFilter->m_bFlushing && !m_fastShutdown && !m_completedPresentFairness.Active() &&
         !a.pending && (a.requestPts==INVALID_TIME || pts-a.requestPts>=Interval) &&
         VideoEnhancementMayStart(buffered);
@@ -87,8 +90,8 @@ bool CDX11VideoProcessor::AdaptiveToneCaptureAllowed(REFERENCE_TIME pts,bool buf
 void CDX11VideoProcessor::PollAdaptiveTone(REFERENCE_TIME pts,REFERENCE_TIME primeLimit) {
     auto& a=m_adaptiveTone;
     if(!OptionalColorSupported() || m_pFilter->m_bFlushing || m_fastShutdown ||
-        m_pFilter->m_filterState!=State_Running) return;
-    if(m_completedPresentFairness.Active() || CompletedGeometryChanging()) {
+        (!m_waitColorCapture && m_pFilter->m_filterState!=State_Running)) return;
+    if(m_completedPresentFairness.Active() || (!m_waitColorCapture && CompletedGeometryChanging())) {
         a.suspended=true; // even if no outstanding readback
         return;
     }
@@ -122,6 +125,18 @@ void CDX11VideoProcessor::PollAdaptiveTone(REFERENCE_TIME pts,REFERENCE_TIME pri
                 if (!a.capturePrimed && a.sourceComposition)
                     m_sceneAnalysis.observed.emplace(a.capturePts, sample);
                 a.shot.Observe(sample,a.capturePts,a.captureAfterSuspend,a.capturePrimed?pts:INVALID_TIME);
+                // Use the bounded first observation until the normal ten-sample
+                // median is available. Never manufacture timestamps or a lock.
+                if (m_waitColorCapture && a.shot.count == 1 && a.shot.locked < 0) {
+                    a.shot.curve = a.shot.candidates[0];
+                    a.shot.activation = a.capturePts;
+                    a.shot.active = a.shot.curve != Identity();
+                    a.uploadedPts = INVALID_TIME;
+                    vrstartup::Mark(vrstartup::WaitToneSample);
+                    if (!a.shot.active) vrstartup::Mark(vrstartup::WaitToneNeutral);
+                }
+                vrstartup::Mark(vrstartup::ToneObserved);
+                if (a.shot.locked >= 0) vrstartup::Mark(vrstartup::ToneLocked);
             }
         }
         m_pDeviceContext->Unmap(a.staging.pTexture,0);
@@ -253,7 +268,9 @@ void CDX11VideoProcessor::PrimeAdaptiveToneFrames() {
 // [EXP-FADE-0] Source and legacy routes now share the same immediate
 // activation policy. Analysis, anchor/PTS eligibility and dither stay unchanged.
 float CDX11VideoProcessor::AdaptiveToneWeight(REFERENCE_TIME pts) const {
-    return m_adaptiveTone.shot.Fade(pts) * (m_pFilter->m_adaptiveTone.load()/100.f);
+    const auto& shot = m_adaptiveTone.shot;
+    const bool initial = shot.locked < 0 && shot.active && shot.activation >= 0 && pts >= shot.activation;
+    return (initial ? 1.f : shot.Fade(pts)) * (m_pFilter->m_adaptiveTone.load()/100.f);
 }
 
 #include "SceneAnalysis.inc"
@@ -264,6 +281,66 @@ bool CDX11VideoProcessor::SourceToneEligible() const {
         m_currentSwapChainColorSpace==DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 &&
         !m_fastShutdown && !m_pFilter->m_bFlushing &&
         !m_pFilter->m_playbackCancel.Capture()->Cancelled();
+}
+
+// Paused preroll cannot depend on a second decoded sample, a running
+// presentation clock or a queue refill. Only wait on independent producers.
+void CDX11VideoProcessor::PrepareWaitColor(const Tex2D_t& source, const CRect& visible, REFERENCE_TIME pts)
+{
+    auto& a = m_adaptiveTone;
+    auto& b = m_svdLutRawTest;
+    const auto ticket = m_pFilter->m_playbackCancel.Capture();
+    const auto deadline = GetTickCount64() + 3000;
+    const bool wantsLut = m_pFilter->m_videoEnhancement.load() != 0;
+    bool tone = a.allowDraw && !a.shot.hasPrevious;
+    bool lut = wantsLut && !b.failed;
+    bool color = PerceptualEnabled();
+    vrstartup::Mark(vrstartup::WaitColorBegin);
+    m_waitColorCapture = true;
+    struct Reset { bool& flag; ~Reset(){ flag=false; } } reset{m_waitColorCapture};
+    if (lut && !b.attempted) StartSvdLutRawTest();
+    if (tone) StartAdaptiveToneShader();
+    SvdLutRawFrame* entry = nullptr;
+    while (!ticket->Cancelled() && !m_fastShutdown && !m_pFilter->m_bFlushing) {
+        bool flush = false;
+        if (tone && (a.shaderFailed || !a.job)) tone = false;
+        if (tone && a.job->sampleReady.load(std::memory_order_acquire)) {
+            if (!a.pending) {
+                ObserveAdaptiveTone(source,visible,pts,false);
+                flush = a.pending;
+                if (!a.pending) tone = false;
+            }
+            if (a.pending) PollAdaptiveTone(pts);
+            if (a.shot.hasPrevious) tone = false;
+        }
+        if (lut) {
+            const auto state = b.model.GetState();
+            if (b.failed || state == svdlut::ModelWorker::State::Failed) lut = false;
+            else if (state == svdlut::ModelWorker::State::Ready) {
+                if (!entry) {
+                    if (SUCCEEDED(PrepareSvdLutRawResources()))
+                        entry = QueueSvdLutTemporalFrame(source,visible,pts,0);
+                    if (!entry) lut = false;
+                    else flush = true;
+                }
+                if (entry) {
+                    PollSvdLutTemporalQueue();
+                    if (entry->view || b.failed) lut = false;
+                }
+            }
+        }
+        if (flush) m_pDeviceContext->Flush();
+        if (color && PreparePerceptualShader(0) != S_FALSE) color = false;
+        const bool toneShaderPending = !PerceptualEnabled() && a.job && !a.shaderFailed &&
+            !a.job->ready.load(std::memory_order_acquire);
+        if (!tone && !lut && !color && !toneShaderPending) {
+            if ((!wantsLut || (entry && entry->view)) && (!a.allowDraw || a.shot.hasPrevious))
+                vrstartup::Mark(vrstartup::WaitColorReady);
+            return;
+        }
+        if (GetTickCount64() >= deadline) { vrstartup::Mark(vrstartup::WaitColorTimeout); return; }
+        if (WaitForSingleObject(ticket->Event(), 2) != WAIT_TIMEOUT) return;
+    }
 }
 
 ID3D11Texture2D* CDX11VideoProcessor::PrepareSourceTone(const Tex2D_t& source, const CRect& picture, REFERENCE_TIME pts, ID3D11Texture2D* directTarget) {
@@ -308,6 +385,14 @@ ID3D11Texture2D* CDX11VideoProcessor::PrepareSourceTone(const Tex2D_t& source, c
     if(UsesDepthSr() || UsesDepthMfg()) m_depth.PollCompleted();
     a.allowDraw=adaptive; a.applied=false; a.sourceComposition=true;
     struct Restore { bool& draw; bool& source; ~Restore(){draw=false;source=false;} } restore{a.allowDraw,a.sourceComposition};
+    const bool waitOriginal = !m_startupPresented && !m_startupHasPicture && m_pFilter->WaitForExtendedStartup() &&
+        m_pFilter->m_filterState == State_Paused && !m_completingSample;
+    if (waitOriginal) {
+        PrepareWaitColor(source,visible,pts);
+        if (!SourceToneEligible()) return raw;
+        if (adaptive && a.shot.hasPrevious && a.shot.last == pts)
+            m_sceneAnalysis.waitOriginal = pts;
+    }
     if(adaptive) {
         ConfirmEarlyAdaptiveTone(source,visible,pts);
         PollAdaptiveTone(pts);
@@ -347,7 +432,7 @@ ID3D11Texture2D* CDX11VideoProcessor::PrepareSourceTone(const Tex2D_t& source, c
         m_depth.MatchesColorSource(modelSize.cx,modelSize.cy));
     bool observedWithLut=false;
     if(m_pFilter->m_videoEnhancement.load() && !b.failed &&
-        (b.activationPts!=INVALID_TIME || VideoEnhancementMayStart(false))) {
+        (b.activationPts!=INVALID_TIME || (waitOriginal && b.heldPts==pts && b.heldView) || VideoEnhancementMayStart(false))) {
         if(!b.attempted) StartSvdLutRawTest();
         if(!b.failed && b.model.GetState()==svdlut::ModelWorker::State::Ready) {
             if(FAILED(PrepareSvdLutRawResources())) b.failed=true;
@@ -359,6 +444,10 @@ ID3D11Texture2D* CDX11VideoProcessor::PrepareSourceTone(const Tex2D_t& source, c
                 const bool pausedReplay=BeginSvdLutAnalysis(source,visible,pts,0,true);
                 if(a.sourceComposition && a.allowDraw) ObserveAdaptiveTone(source,visible,pts,false);
                 hr=ApplySvdLutRawFrame(source,directTarget,area,visible,CPoint(0,0),pts,0,true,allowDepth,pausedReplay);
+                if (waitOriginal && hr == S_OK && b.active && b.heldPts == pts) {
+                    m_sceneAnalysis.waitOriginal = pts;
+                    b.activationPts = pts;
+                }
             }
         }
     }
@@ -383,9 +472,10 @@ float CDX11VideoProcessor::BindAdaptiveTone(REFERENCE_TIME pts) {
         D3D11_BUFFER_DESC cb{}; cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER; cb.ByteWidth=65*4*sizeof(float);
         if(FAILED(m_pDevice->CreateBuffer(&cb,nullptr,&a.curve))) return 0.f;
     }
-    if(a.uploadedPts!=a.shot.locked) {
+    const auto curvePts = a.shot.locked >= 0 ? a.shot.locked : a.shot.activation;
+    if(a.uploadedPts!=curvePts) {
         std::array<float,65*4> values{}; std::copy(a.shot.curve.begin(),a.shot.curve.end(),values.begin());
-        m_pDeviceContext->UpdateSubresource(a.curve,0,nullptr,values.data(),0,0); a.uploadedPts=a.shot.locked;
+        m_pDeviceContext->UpdateSubresource(a.curve,0,nullptr,values.data(),0,0); a.uploadedPts=curvePts;
     }
     m_pDeviceContext->PSSetConstantBuffers(1,1,&a.curve.p); return weight;
 }
@@ -410,6 +500,7 @@ HRESULT CDX11VideoProcessor::DrawAdaptiveTone(const Tex2D_t& source,ID3D11Textur
     const auto hr=TextureCopyRect(source,target,src,dst,a.shader,a.constants,0,false,scaled);
     UnbindAdaptiveTone(); ID3D11ShaderResourceView* empty=nullptr; m_pDeviceContext->PSSetShaderResources(4,1,&empty);
     a.applied=hr==S_OK;
+    if (a.applied) { vrstartup::Mark(vrstartup::ToneApplied); vrstartup::Applied(vrstartup::TonePtsPresent, pts); }
     return hr;
 }
 bool CDX11VideoProcessor::CopyAdaptiveTonePicture(ID3D11Texture2D* target,const CRect& picture,CRect& visible,CRect& local) {

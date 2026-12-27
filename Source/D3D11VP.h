@@ -1,5 +1,5 @@
 /*
-* (C) 2019-2025 see Authors.txt
+* (C) 2019-2026 see Authors.txt
 *
 * This file is part of MPC-BE.
 *
@@ -263,6 +263,8 @@ private:
 	} m_VPFilters[8] = {};
 	bool m_bUpdateFilters = false;
 
+	bool m_bDeintDoublePossible = false;
+
 	D3D11_VIDEO_PROCESSOR_ROTATION m_Rotation = D3D11_VIDEO_PROCESSOR_ROTATION_IDENTITY;
 
 	DXGI_FORMAT m_srcFormat = DXGI_FORMAT_UNKNOWN;
@@ -288,7 +290,7 @@ public:
 	ID3D11UnorderedAccessView* GetInputUav() { return m_VideoTextures.GetUav(); }
 
 	bool IsVideoDeviceOk() { return (m_pVideoDevice != nullptr); }
-	bool IsReady() { return (m_pVideoProcessor != nullptr); }
+	BOOL IsReady();
 	void GetVPParams(D3D11_VIDEO_PROCESSOR_CAPS& caps, UINT& rateConvIndex, D3D11_VIDEO_PROCESSOR_RATE_CONVERSION_CAPS& rateConvCaps);
 	BOOL IsPqSupported() { return m_bConvSupportedG2084; }
 

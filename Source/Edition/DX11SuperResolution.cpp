@@ -53,6 +53,15 @@ bool CDX11VideoProcessor::CanDlssSRUpscale(const CRect& srcRect, const CRect& ds
 
 Tex2D_t* CDX11VideoProcessor::PrepareDlssSR(const CRect& srcRect, const CRect& dstRect, bool afterMfg)
 {
+	if (m_srPrimeAttempted) {
+		if (m_pFilter->m_playbackCancel.Capture()->Cancelled()) {
+			m_dlssSR.CancelPrewarm();
+			return nullptr;
+		}
+		// No frame history exists in a speculative job. Prepare validates
+		// the render device and both sizes on either side of MFG.
+		m_srPrimeAttempted = false;
+	}
 	if (m_dlssSRAfterMfg != afterMfg) {
 		m_dlssSR.ResetHistory();
 		m_dlssSRAfterMfg = afterMfg;
@@ -60,7 +69,7 @@ Tex2D_t* CDX11VideoProcessor::PrepareDlssSR(const CRect& srcRect, const CRect& d
 	m_dlssSRInputStatus = nullptr;
 	if (UsesDepthSr()) m_depth.Prepare(m_pDevice);
 	return m_dlssSR.Prepare(m_pDevice, srcRect.Width(), srcRect.Height(),
-		dstRect.Width(), dstRect.Height(), !m_pFilter->m_Sets.bWaitForExtendedStartup);
+		dstRect.Width(), dstRect.Height(), !m_pFilter->WaitForExtendedStartup());
 }
 
 Tex2D_t* CDX11VideoProcessor::EvaluateDlssSR(const Tex2D_t& source, Tex2D_t& input, const CRect& sourceRect,
@@ -151,6 +160,7 @@ Tex2D_t* CDX11VideoProcessor::TryDlssSR(const CRect& srcRect, const CRect& dstRe
 	if (!input) {
 		return nullptr;
 	}
+    FinishSvdLutSrPrime();
 	const float frameTimeMs = m_rtAvgTimePerFrame > 0 ? float(m_rtAvgTimePerFrame / 10000.0) : 41.7f;
 	if (preparedSource) {
 		return EvaluateDlssSR(*preparedSource, *input, nativeRect, timestamp, frameTimeMs, overlayInputHandled, true);

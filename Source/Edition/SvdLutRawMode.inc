@@ -47,6 +47,7 @@ void CDX11VideoProcessor::ReleaseSvdLutRawTest(bool fast)
     b.skippedCapture = 0;
     b.completed = 0;
     b.attempted = b.failed = b.active = false;
+    b.srFallback = false;
     b.thumbnail.Release();
     b.evidence.Release();
     b.picture.Release();
@@ -66,6 +67,29 @@ bool CDX11VideoProcessor::StartSvdLutRawTest()
     b.failed = !dxgi || FAILED(dxgi->GetAdapter(&adapter)) ||
         !b.model.Start(adapter, m_pDevice, NgxRuntime::EditionDir(), true);
     return !b.failed;
+}
+
+// Called after Process, before adding the SR-only startup flag. The model
+// worker owns its D3D12 queue. No image, dispatch or wait on this path.
+void CDX11VideoProcessor::PrimeSvdLutForSr()
+{
+    auto& b = m_svdLutRawTest;
+    if (b.attempted || !m_startupPresented || m_dlssSRAfterMfg || m_fastShutdown ||
+        !m_pFilter->m_videoEnhancement.load() || m_pFilter->m_filterState != State_Running ||
+        m_pFilter->m_Stepping || m_pFilter->m_bClockStalled || m_resizePending ||
+        m_completedPresentFairness.Active() || !SourceToneEligible() ||
+        !VideoEnhancementMayStart(m_completingSample)) return;
+    b.srFallback = StartSvdLutRawTest();
+}
+
+void CDX11VideoProcessor::FinishSvdLutSrPrime()
+{
+    if (!m_svdLutRawTest.srFallback) return;
+    // The fallback can have used scaled VP pixels. Resolve queued originals
+    // with their own scene references before discarding the old analysis
+    // domain. Keep the initialized worker, presentation queue and deadlines.
+    if (!m_sceneAnalysis.pending.empty()) AdvanceSceneAnalysis(LLONG_MAX);
+    ResetSvdLutHistory();
 }
 
 HRESULT CDX11VideoProcessor::PrepareSvdLutRawResources()
@@ -927,6 +951,7 @@ void CDX11VideoProcessor::RememberPresentedSvdLutB2(REFERENCE_TIME pts, uint64_t
     for (const auto& record : b.b2DrawRecords) {
         if (record.pts == pts && record.fence == fence && record.view) {
             b.b2Presented = record;
+            vrstartup::Mark(vrstartup::LutPresent);
             if (b.activationPts == INVALID_TIME) b.activationPts = pts;
             break;
         }
@@ -1055,6 +1080,8 @@ HRESULT CDX11VideoProcessor::ApplySvdLutRawFrame(const Tex2D_t& source, ID3D11Te
     b.failed = FAILED(hr);
     b.active = hr == S_OK;
     if (b.active) {
+        vrstartup::Mark(vrstartup::LutDraw);
+        vrstartup::Applied(vrstartup::LutPtsPresent, pts);
         if (recordSource) {
             const double share = SourceLutFutureShare(pts, lut);
             ++b.sourceLutDraws;

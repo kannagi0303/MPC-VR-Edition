@@ -25,6 +25,38 @@
 #include "VideoRenderer.h"
 #include "Mfg/CadenceTrace.h"
 
+extern bool g_bPresent;
+
+HRESULT CDX11VideoProcessor::PresentEditionFrame(bool scheduled)
+{
+    const bool flip = m_UsedSwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD ||
+                      m_UsedSwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+    const auto submit = [&](UINT flags) {
+        g_bPresent = true;
+        const HRESULT hr = m_pDXGISwapChain1->Present(1, flags);
+        g_bPresent = false;
+        return hr;
+    };
+    // The queue owns scheduled retries. Never introduce a second clock there.
+    if (scheduled) return submit(flip ? DXGI_PRESENT_DO_NOT_WAIT : 0);
+    const auto ticket = m_pFilter->m_playbackCancel.Capture();
+    if (ticket->Cancelled()) return S_FALSE;
+    if (!flip || (m_startupHasPicture && m_pFilter->m_filterState == State_Running))
+        return submit(0);
+
+    // A poster or pause repaint may precede Stop itself. Bound the busy
+    // retry even if the graph thread cannot issue Stop until Pause returns.
+    const ULONGLONG start = GetTickCount64();
+    while (!ticket->Cancelled()) {
+        const HRESULT hr = submit(DXGI_PRESENT_DO_NOT_WAIT);
+        if (hr != DXGI_ERROR_WAS_STILL_DRAWING) return hr;
+        if (GetTickCount64() - start >= 100 && m_pFilter->m_filterState != State_Running)
+            return S_FALSE;
+        if (!ticket->Event() || WaitForSingleObject(ticket->Event(), 1) != WAIT_TIMEOUT) break;
+    }
+    return S_FALSE;
+}
+
 HRESULT CDX11VideoProcessor::CreateEditionWindowedSwapChain(DXGI_SWAP_CHAIN_DESC1& desc)
 {
     // Flip triple-buffering is a presentation capability, independent of MFG.

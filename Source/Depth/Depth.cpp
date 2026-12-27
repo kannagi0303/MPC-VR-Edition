@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include "Depth.h"
 #include "DepthDrawShader.h"
 #include "DepthLookahead.h"
@@ -11,6 +12,7 @@
 #include <cstdio>
 #include <mutex>
 #include <chrono>
+#include <atomic>
 
 using Microsoft::WRL::ComPtr;
 
@@ -109,8 +111,63 @@ bool RotateModelInput(SIZE picture, SIZE tensor)
 }
 }
 
+namespace {
+// Compile immutable CPU code only. No callback holds a filter, device,
+// sample or playback ticket. The graph never waits for a compiler job.
+struct ShaderPrime {
+    bool motion;
+    std::atomic_bool submitted{false}, ready{false};
+    HMODULE module = nullptr;
+
+    template<auto& Source, edition::FixedShaderString Entry, edition::FixedShaderString Profile>
+    static bool Compile() {
+        ComPtr<ID3DBlob> code;
+        return SUCCEEDED((edition::CompileFixedShader<Source, Entry, Profile>(code.GetAddressOf())));
+    }
+    static void CALLBACK Run(PTP_CALLBACK_INSTANCE instance, void* context) noexcept {
+        auto& job = *static_cast<ShaderPrime*>(context);
+        FreeLibraryWhenCallbackReturns(instance, job.module);
+        try {
+            static const bool vertexReady = Compile<mfg::MotionShaders, "VS", "vs_5_0">();
+            const bool done = job.motion
+                ? Compile<mfg::MotionShaders, "Luma", "ps_5_0">() &&
+                  Compile<mfg::MotionShaders, "NativeColorLuma", "ps_5_0">()
+                : Compile<CaptureShader, "Main", "ps_5_0">() &&
+                  Compile<CaptureShader, "Nv12", "ps_5_0">() &&
+                  Compile<DepthDrawShader, "RawExpand", "ps_5_0">();
+            job.ready.store(vertexReady && done, std::memory_order_release);
+        } catch (...) {} // Ordinary creation still handles failures and retries.
+    }
+    void Submit() noexcept {
+        if (submitted.exchange(true)) return;
+        HMODULE held = nullptr;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                reinterpret_cast<LPCWSTR>(&Run), &held)) {
+            module = held;
+            if (TrySubmitThreadpoolCallback(Run, this, nullptr)) return;
+            module = nullptr;
+            FreeLibrary(held);
+        }
+        submitted.store(false);
+    }
+};
+ShaderPrime depthPrime{false}, motionPrime{true};
+}
+
+void CDepth::PrimeStartupShaders(bool depth, bool motion) noexcept
+{
+    if (depth) depthPrime.Submit();
+    if (motion) motionPrime.Submit();
+}
+
+bool CDepth::SharedMotionShadersReady() noexcept
+{
+    return motionPrime.ready.load(std::memory_order_acquire);
+}
+
 bool CDepth::Initialize(ID3D11Device1* device)
 {
+    vrstartup::Mark(vrstartup::DepthStart);
     m_device = device;
     const auto featureLevel = device->GetFeatureLevel();
     D3D_FEATURE_LEVEL chosen{};

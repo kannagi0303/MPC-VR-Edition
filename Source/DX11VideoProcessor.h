@@ -440,7 +440,7 @@ public:
 
 	void SwitchFullScreen(bool set) override;
 
-	void SetPGSSubtitles(bool bPGSSubtitles);
+	void SetPGSSubtitles(bool bPGSSubtitles) override;
 
 private:
 	void UpdateTexures();

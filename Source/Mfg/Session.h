@@ -103,6 +103,7 @@ public:
     bool Warmup(ID3D11Device1* device, ID3D11DeviceContext1* context,
         ID3D11Texture2D* image, unsigned multiplier,
         bool nativeSharedOriginals = false);
+    bool HasWarmupJob() const noexcept { return warmup_ != nullptr; }
     // True when the session is ready or initialization failed permanently.
     bool PollWarmup(ID3D11Device1* device, ID3D11DeviceContext1* context,
         ID3D11Texture2D* image);

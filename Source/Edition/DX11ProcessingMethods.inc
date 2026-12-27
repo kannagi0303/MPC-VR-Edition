@@ -16,6 +16,8 @@
     void PrepareOptionalColorBytecode();
     void PrimeOptionalColorFrames();
     bool AdaptiveToneCaptureAllowed(REFERENCE_TIME pts,bool buffered);
+    void PrepareWaitColor(const Tex2D_t& source, const CRect& visible, REFERENCE_TIME pts);
+    bool m_waitColorCapture = false;
     void PollAdaptiveTone(REFERENCE_TIME pts, REFERENCE_TIME primeLimit=INVALID_TIME);
     void PrimeAdaptiveToneFrames();
     void ObserveAdaptiveTone(const Tex2D_t& source,const CRect& sample,REFERENCE_TIME pts,bool buffered,bool primed=false);
@@ -76,6 +78,8 @@
 	// Video Enhancement: asynchronous original-frame LUT analysis.
 	void ReleaseSvdLutRawTest(bool fast = false);
 	bool StartSvdLutRawTest();
+    void PrimeSvdLutForSr();
+    void FinishSvdLutSrPrime();
 	HRESULT PrepareSvdLutRawResources();
 	HRESULT EnsureSvdLutRawPicture(DXGI_FORMAT format, UINT width, UINT height);
 	void ResetSvdLutTemporalQueue();

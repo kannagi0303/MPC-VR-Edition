@@ -19,6 +19,7 @@
 */
 
 #include "stdafx.h"
+#include "Edition/StartupTiming.h"
 #include <uuids.h>
 #include <Mferror.h>
 #include <Mfidl.h>
@@ -2263,9 +2264,6 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 			UINT resId = 0;
 			m_pCorrectionConstants.Release();
 			m_bSdrMeasureActive = false;
-			bool bTransFunc22 = m_srcExFmt.VideoTransferFunction == DXVA2_VideoTransFunc_22
-								|| m_srcExFmt.VideoTransferFunction == DXVA2_VideoTransFunc_709
-								|| m_srcExFmt.VideoTransferFunction == DXVA2_VideoTransFunc_240M;
 
 			if (m_srcExFmt.VideoTransferFunction == MFVideoTransFunc_2084 && !(m_bHdrPassthroughSupport && (m_bHdrPassthrough || m_bHdrLocalToneMapping)) && m_bConvertToSdr) {
 				if (m_bSdrToneMapping) {
@@ -2305,12 +2303,13 @@ BOOL CDX11VideoProcessor::InitMediaType(const CMediaType* pmt)
 					m_strCorrection = L"Fix BT.2020";
 				}
 			}
-			else if ((bTransFunc22 || !m_bHdrPassthroughSupport) && m_srcExFmt.VideoPrimaries == MFVideoPrimaries_BT2020) {
+			else if (m_srcExFmt.VideoPrimaries == MFVideoPrimaries_BT2020 && m_srcExFmt.VideoTransferFunction != MFVideoTransFunc_2084) {
 				resId = IDF_PS_11_FIX_BT2020;
 				m_strCorrection = L"Fix BT.2020";
 			}
 
 			if (resId) {
+				m_pPSCorrection.Release();
 				EXECUTE_ASSERT(S_OK == CreatePShaderFromResource(&m_pPSCorrection, resId));
 				DLogIf(m_pPSCorrection, L"CDX11VideoProcessor::InitMediaType() m_pPSCorrection('{}') created", m_strCorrection);
 				SetShaderLuminanceParams();
@@ -2535,6 +2534,8 @@ BOOL CDX11VideoProcessor::GetAlignmentSize(const CMediaType& mt, SIZE& Size)
 
 HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 {
+	const auto delivery = m_pFilter->m_playbackCancel.Capture();
+	if (delivery->Cancelled()) return S_OK;
 	BeginEditionSample(pSample);
 	REFERENCE_TIME rtStart = 0, rtEnd = 0;
 	const HRESULT timing = pSample->GetTime(&rtStart, &rtEnd);
@@ -2550,6 +2551,7 @@ HRESULT CDX11VideoProcessor::ProcessSample(IMediaSample* pSample)
 	m_depth.PlaybackFrame(rtStart, rtFrameDur);
 	CRefTime rtClock(rtStart);
 
+	if (delivery->Cancelled()) return S_OK;
 	HRESULT hr = CopySample(pSample);
 	if (FAILED(hr)) {
 		m_RenderStats.failed++;
@@ -2617,7 +2619,7 @@ HRESULT CDX11VideoProcessor::CopySample(IMediaSample* pSample)
 					} else {
 						m_SampleFormat = D3D11_VIDEO_FRAME_FORMAT_INTERLACED_BOTTOM_FIELD_FIRST; // Bottom-field first
 					}
-					m_bDoubleFrames = m_iVPDeinterlacing && m_bDeintDouble && m_D3D11VP.IsReady();
+					m_bDoubleFrames = m_iVPDeinterlacing && m_bDeintDouble && m_D3D11VP.IsReady() == 2;
 				}
 			}
 		}
@@ -3146,6 +3148,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	}
 
 	if (const auto result = RenderEditionVideo(pBackBuffer, editionFrame, hr)) return *result;
+	if (m_pFilter->m_playbackCancel.Capture()->Cancelled()) return S_OK;
 	if (!m_pPSHalfOUtoInterlace) {
 		DrawSubtitles(pBackBuffer, editionFrame.projected ? &editionFrame.outputPicture : nullptr);
 	}
@@ -3203,7 +3206,7 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 	uint64_t tick3 = GetPreciseTick();
 	m_RenderStats.paintticks = tick3 - tick1;
 
-	if (m_bVBlankBeforePresent && m_pDXGIOutput) {
+	if (m_bVBlankBeforePresent && m_pDXGIOutput && m_pFilter->m_filterState == State_Running) {
 		hr = m_pDXGIOutput->WaitForVBlank();
 		DLogIf(FAILED(hr), L"WaitForVBlank failed with error {}", HR2Str(hr));
 	}
@@ -3212,9 +3215,11 @@ HRESULT CDX11VideoProcessor::Render(int field, const REFERENCE_TIME frameStartTi
 		SyncFrameToStreamTime(frameStartTime==INVALID_TIME?INVALID_TIME:frameStartTime+m_rtVideoDelay);
 	}
 
-	g_bPresent = true;
-	hr = m_pDXGISwapChain1->Present(1, 0);
-	g_bPresent = false;
+	hr = PresentEditionFrame(false);
+	if (hr == S_FALSE) return S_OK;
+	if (field && hr == S_OK) m_startupPresented = true;
+	if (field && hr == S_OK) vrstartup::Mark(vrstartup::FirstPresent);
+	if (field && hr == S_OK) vrstartup::Presented(frameStartTime);
 	if (hr == S_OK) InvalidateCompletedBackBuffer(true);
 	if (SUCCEEDED(hr)) {
 		if (field) m_startupHasPicture = true;
@@ -3278,9 +3283,7 @@ HRESULT CDX11VideoProcessor::FillBlack()
 			m_pSamplerLinear);
 	}
 
-	g_bPresent = true;
-	hr = m_pDXGISwapChain1->Present(1, 0);
-	g_bPresent = false;
+	hr = PresentEditionFrame(false);
 	if (hr == S_OK) InvalidateCompletedBackBuffer(true);
 	DLogIf(FAILED(hr), L"CDX11VideoProcessor::FillBlack() : Present() failed with error {}", HR2Str(hr));
 
@@ -3941,6 +3944,8 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 
 HRESULT CDX11VideoProcessor::GetCurentImage(long *pDIBImage)
 {
+	CheckPointer(m_pDevice, E_ABORT);
+
 	const bool projectJvr = CanProjectJvr();
 	UINT w = m_srcRectWidth;
 	UINT h = m_srcRectHeight;
@@ -5122,6 +5127,7 @@ STDMETHODIMP CDX11VideoProcessor::SetAlphaBitmap(const MFVideoAlphaBitmap *pBmpP
 	CheckPointer(pBmpParms, E_POINTER);
 	CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
 
+	CheckPointer(m_pDevice, E_ABORT);
 	HRESULT hr = S_FALSE;
 
 	if (pBmpParms->GetBitmapFromDC && pBmpParms->bitmap.hdc) {
@@ -5166,6 +5172,7 @@ STDMETHODIMP CDX11VideoProcessor::UpdateAlphaBitmapParameters(const MFVideoAlpha
 	CheckPointer(pBmpParms, E_POINTER);
 	CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
 
+	CheckPointer(m_pDevice, E_ABORT);
 	if (m_bAlphaBitmapEnable) {
 		if (pBmpParms->dwFlags & MFVideoAlphaBitmap_SrcRect) {
 			m_AlphaBitmapRectSrc = pBmpParms->rcSrc;

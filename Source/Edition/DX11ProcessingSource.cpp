@@ -36,7 +36,7 @@ const Tex2D_t* CDX11VideoProcessor::SelectEditionProcessingSource(const CRect& s
 		m_dlssSR.ResetHistory();
 	}
 	if (allowDlssSR && srWasActive != bool(srOutput) && m_mfgMultiplier && !MfgSourceMeetsDisplayRate()) {
-		if (m_pFilter->m_Sets.bWaitForExtendedStartup) {
+		if (m_pFilter->WaitForExtendedStartup()) {
             // Native MFG may have refused before this ordinary SR/VSR
             // fallback was rendered. Its retired originals must keep their
             // paced owner until the final current picture can be enqueued.

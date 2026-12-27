@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Included by DepthNative.cpp so both native models use the same graph helpers.
 #include "SvdLutModel.h"
+#include "../Edition/StartupTiming.h"
 #include "../Edition/SvdLutLutRegularity.h"
 
 #include <d3d12.h>
@@ -308,6 +309,7 @@ public:
         trace.Mark("DirectML load");
         m_graph = std::make_unique<NativeGraphExecution>(m_device.Get(), directory / L"DirectML.dll");
         trace.Mark("Graph decode");
+        vrstartup::Mark(vrstartup::LutGraph);
         const auto inputCount = InitializeModel(*m_graph, m_device.Get(), m_queue.Get(), bytes, trace);
         trace.Mark("DirectML bindings");
         m_graph->Bind(m_device.Get(), {m_image.Get(), 0, ImageBytes}, outputs, inputCount);
@@ -415,6 +417,7 @@ struct ModelWorker::Impl {
     {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
         StartupTrace trace;
+        vrstartup::Mark(vrstartup::LutWorker);
         trace.Mark("Model file");
         try {
             // [FA-02 | 2026-11-25 14:36 +08:00] CPU bytecode already requested
@@ -437,6 +440,7 @@ struct ModelWorker::Impl {
             trace.Mark("Waiting for video thumbnail");
             bool first = true;
             state.store(State::Ready, std::memory_order_release);
+            vrstartup::Mark(vrstartup::LutReady);
             for (;;) {
                 std::unique_lock guard(lock);
                 wake.wait(guard, [&] { return stopping || input; });
@@ -460,6 +464,7 @@ struct ModelWorker::Impl {
                 if (current) view = CreateGradeView(renderDevice, *parameters);
                 if (first) {
                     trace.Mark("First DirectML dispatch complete");
+                    vrstartup::Mark(vrstartup::LutInference);
                     trace.Close();
                     trace.Mark("DirectML inference");
                     first = false;
@@ -508,6 +513,7 @@ bool ModelWorker::Start(IDXGIAdapter* adapter, ID3D11Device* renderDevice,
     try {
         auto impl = std::make_unique<Impl>();
         impl->regularizeB = regularizeB;
+        vrstartup::Mark(vrstartup::LutStart);
         impl->thread = std::thread([job = impl.get(), adapter = ComPtr<IDXGIAdapter>(adapter),
                                    device = ComPtr<ID3D11Device>(renderDevice), directory] {
             job->Run(adapter.Get(), device.Get(), directory);
