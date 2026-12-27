@@ -4,6 +4,24 @@
   "policy": "Review limits for public headers, shader sources and native build integration. Relocations are explicit. Approved absent examples remain absent; no automatic deletion is performed.",
   "files": [
     {
+      "path": "Shaders/d3d9/convert_pq_to_sdr.hlsl",
+      "maxAdded": 3,
+      "maxRemoved": 2,
+      "fixIds": [
+        "VRF-pq-alpha"
+      ],
+      "reason": "Keep original opacity during PQ to SDR conversion."
+    },
+    {
+      "path": "Shaders/d3d11/ps_convert_pq_to_sdr.hlsl",
+      "maxAdded": 3,
+      "maxRemoved": 2,
+      "fixIds": [
+        "VRF-pq-alpha"
+      ],
+      "reason": "Keep original opacity during PQ to SDR conversion."
+    },
+    {
       "path": "Include/Version.h",
       "maxAdded": 6,
       "maxRemoved": 0,
@@ -26,6 +44,31 @@
       "maxAdded": 21,
       "maxRemoved": 27,
       "reason": "IDE mapping for retained subtitle/Jinc shaders and omitted examples."
+    },
+    {
+      "path": "Shaders/d3d11/ps_convolution.hlsl",
+      "maxAdded": 1,
+      "maxRemoved": 1,
+      "fixIds": ["VRF-downscale-phase"],
+      "reason": "Use the rasterized pixel center for both D3D11 convolution axes."
+    },
+    {
+      "path": "Shaders/d3d11/ps_interpolation_lanczos3.hlsl",
+      "maxAdded": 4,
+      "maxRemoved": 4,
+      "fixIds": [
+        "VRF-lanczos3-taps"
+      ],
+      "reason": "Correct horizontal and vertical Q1 and both Lanczos3 window halves."
+    },
+    {
+      "path": "Shaders/d3d9/interpolation_lanczos3.hlsl",
+      "maxAdded": 2,
+      "maxRemoved": 2,
+      "fixIds": [
+        "VRF-lanczos3-taps"
+      ],
+      "reason": "Correct both Lanczos3 window halves."
     },
     {
       "path": "Shaders/examples/ps_mpv.hlsl",

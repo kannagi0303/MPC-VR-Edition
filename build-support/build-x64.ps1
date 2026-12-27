@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 $support = $PSScriptRoot
 $root = Split-Path -Parent $support
+& (Join-Path $support 'edition\check-edition-fixes.ps1')
 $bin = Join-Path $root '_bin'
 $logs = Join-Path $bin 'logs'
 $null = New-Item -ItemType Directory -Path $logs -Force

@@ -20,6 +20,7 @@
 #pragma once
 
 #include "SubPicImpl.h"
+#include "../Edition/Fixes/SubtitleUpload.h" // [VRF-subtitle-upload]
 #include <deque>
 #include <d3d11_1.h>
 
@@ -32,6 +33,7 @@ struct MemPic_t {
 	std::unique_ptr<uint32_t[]> data;
 	UINT w = 0;
 	UINT h = 0;
+	edition::fixes::SubtitleContent content; // [VRF-subtitle-upload]
 };
 
 class CDX11SubPic : public CSubPicImpl
@@ -65,6 +67,7 @@ class CDX11SubPicAllocator : public CSubPicAllocatorImpl, public CCritSec
 	CSize m_maxsize;
 
 	CComPtr<ID3D11Texture2D> m_pOutputTexture;
+	edition::fixes::SubtitleUpload m_upload; // [VRF-subtitle-upload]
 	CComPtr<ID3D11ShaderResourceView> m_pOutputShaderResource;
 	CComPtr<ID3D11BlendState> m_pAlphaBlendState;
 	CComPtr<ID3D11Buffer> m_pVertexBuffer;

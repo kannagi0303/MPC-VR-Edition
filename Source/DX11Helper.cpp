@@ -100,10 +100,10 @@ UINT GetAdapter(HWND hWnd, IDXGIFactory1* pDXGIFactory, IDXGIAdapter** ppDXGIAda
 
 	UINT adapter = 0;
 	IDXGIAdapter* pDXGIAdapter = nullptr;
-	while (SUCCEEDED(pDXGIFactory->EnumAdapters(adapter, &pDXGIAdapter))) {
+	while (S_OK == pDXGIFactory->EnumAdapters(adapter, &pDXGIAdapter) && pDXGIAdapter) { // [VRF-dxgi-output]
 		UINT output = 0;
 		IDXGIOutput* pDXGIOutput = nullptr;
-		while (SUCCEEDED(pDXGIAdapter->EnumOutputs(output, &pDXGIOutput))) {
+		while (S_OK == pDXGIAdapter->EnumOutputs(output, &pDXGIOutput) && pDXGIOutput) { // [VRF-dxgi-output]
 			DXGI_OUTPUT_DESC desc = {};
 			if (SUCCEEDED(pDXGIOutput->GetDesc(&desc))) {
 				if (desc.Monitor == hMonitor) {

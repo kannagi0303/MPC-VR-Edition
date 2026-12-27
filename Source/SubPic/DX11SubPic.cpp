@@ -211,6 +211,7 @@ STDMETHODIMP CDX11SubPic::CopyTo(ISubPic* pSubPic)
 		src += m_MemPic.w;
 		dst += pDstMemPic->w;
 	}
+	pDstMemPic->content.Written(); // [VRF-subtitle-upload]
 
 	return S_OK;
 }
@@ -237,6 +238,7 @@ STDMETHODIMP CDX11SubPic::ClearDirtyRect()
 		fill_u32(ptr, m_bInvAlpha ? 0x00000000 : 0xFF000000, dirtyW);
 		ptr += m_MemPic.w;
 	}
+	m_MemPic.content.Written(); // [VRF-subtitle-upload]
 
 	m_rcDirty.SetRectEmpty();
 
@@ -255,6 +257,7 @@ STDMETHODIMP CDX11SubPic::Lock(SubPicDesc& spd)
 	spd.bpp     = 32;
 	spd.pitch   = m_MemPic.w * 4;
 	spd.bits    = (BYTE*)m_MemPic.data.get();
+	m_MemPic.content.revision = 0; // [VRF-subtitle-upload]
 	spd.vidrect = m_vidrect;
 
 	return S_OK;
@@ -262,6 +265,7 @@ STDMETHODIMP CDX11SubPic::Lock(SubPicDesc& spd)
 
 STDMETHODIMP CDX11SubPic::Unlock(RECT* pDirtyRect)
 {
+	m_MemPic.content.Written(); // [VRF-subtitle-upload]
 	if (pDirtyRect) {
 		m_rcDirty.IntersectRect(pDirtyRect, CRect(0, 0, m_size.cx, m_size.cy));
 	} else {
@@ -326,6 +330,7 @@ void CDX11SubPicAllocator::ClearCache()
 
 	m_pOutputShaderResource.Release();
 	m_pOutputTexture.Release();
+	m_upload.Reset(); // [VRF-subtitle-upload]
 }
 
 // ISubPicAllocator
@@ -504,7 +509,8 @@ HRESULT CDX11SubPicAllocator::Render(const MemPic_t& memPic, const CRect& dirtyR
 	m_pOutputTexture->GetDesc(&texDesc);
 
 	uint32_t* src = memPic.data.get() + memPic.w * copyRect.top + copyRect.left;
-	if (texDesc.Usage == D3D11_USAGE_DYNAMIC) {
+	const bool upload = m_upload.Begin(memPic.content, copyRect); // [VRF-subtitle-upload]
+	if (upload && texDesc.Usage == D3D11_USAGE_DYNAMIC) { // [VRF-subtitle-upload]
 		// workaround for an Intel driver bug where frequent UpdateSubresource calls caused high memory consumption
 		D3D11_MAPPED_SUBRESOURCE mr;
 		hr = pDeviceContext->Map(m_pOutputTexture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mr);
@@ -519,11 +525,13 @@ HRESULT CDX11SubPicAllocator::Render(const MemPic_t& memPic, const CRect& dirtyR
 			}
 			pDeviceContext->Unmap(m_pOutputTexture, 0);
 		}
+		if (FAILED(hr)) return hr; // [VRF-subtitle-upload]
 	}
-	else {
+	else if (upload) { // [VRF-subtitle-upload]
 		D3D11_BOX dstBox = { copyRect.left, copyRect.top, 0, copyRect.right, copyRect.bottom, 1 };
 		pDeviceContext->UpdateSubresource(m_pOutputTexture, 0, &dstBox, src, memPic.w * 4, 0);
 	}
+	if (upload) m_upload.Commit(memPic.content, copyRect); // [VRF-subtitle-upload]
 
 	const float src_dx = 1.0f / texDesc.Width;
 	const float src_dy = 1.0f / texDesc.Height;
@@ -611,6 +619,7 @@ bool CDX11SubPicAllocator::Alloc(bool fStatic, ISubPic** ppSubPic)
 		if (!m_FreeSurfaces.empty()) {
 			pMemPic = std::move(m_FreeSurfaces.front());
 			m_FreeSurfaces.pop_front();
+			pMemPic.content = {}; // [VRF-subtitle-upload]
 		}
 	}
 

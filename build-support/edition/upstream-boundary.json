@@ -4,6 +4,54 @@
   "policy": "Only explicit native seams and retained compatibility fixes. Edition features belong in extension modules. These are maxima, not growth allowances.",
   "files": [
     {
+      "path": "Source/DX9Helper.h",
+      "maxAdded": 4,
+      "maxRemoved": 4,
+      "fixIds": [
+        "VRF-texture-ring"
+      ],
+      "reason": "Count only initialized DX9 post-scale textures.",
+      "roles": [
+        "native-compatibility"
+      ]
+    },
+    {
+      "path": "Source/SubPic/SubPicQueueImpl.cpp",
+      "maxAdded": 5,
+      "maxRemoved": 2,
+      "fixIds": [
+        "VRF-subtitle-unlock"
+      ],
+      "reason": "Scope subtitle provider unlock across all returns.",
+      "roles": [
+        "native-compatibility"
+      ]
+    },
+    {
+      "path": "Source/SubPic/DX11SubPic.h",
+      "maxAdded": 3,
+      "maxRemoved": 0,
+      "fixIds": [
+        "VRF-subtitle-upload"
+      ],
+      "reason": "Private CPU content revision and allocator-local upload state.",
+      "roles": [
+        "edition-seam"
+      ]
+    },
+    {
+      "path": "Source/SubPic/DX11SubPic.cpp",
+      "maxAdded": 11,
+      "maxRemoved": 2,
+      "fixIds": [
+        "VRF-subtitle-upload"
+      ],
+      "reason": "Track subtitle writes and skip only redundant texture uploads.",
+      "roles": [
+        "edition-seam"
+      ]
+    },
+    {
       "path": "Source/D3D11VP.cpp",
       "maxAdded": 63,
       "maxRemoved": 34,
@@ -25,27 +73,30 @@
     },
     {
       "path": "Source/DX11Helper.cpp",
-      "maxAdded": 12,
-      "maxRemoved": 0,
+      "maxAdded": 14,
+      "maxRemoved": 2,
       "reason": "Packed-video render-target/UAV format support required by shared processing.",
+      "fixIds": ["VRF-dxgi-output"],
       "roles": [
         "native-compatibility"
       ]
     },
     {
       "path": "Source/DX11Helper.h",
-      "maxAdded": 13,
-      "maxRemoved": 1,
+      "maxAdded": 17,
+      "maxRemoved": 5,
       "reason": "Capacity-aware texture and packed-video resource primitives.",
+      "fixIds": ["VRF-texture-ring"],
       "roles": [
         "native-compatibility"
       ]
     },
     {
       "path": "Source/DX11VideoProcessor.cpp",
-      "maxAdded": 216,
-      "maxRemoved": 114,
+      "maxAdded": 254,
+      "maxRemoved": 127,
       "reason": "Explicit Edition lifecycle/source/render/statistics hooks; required native geometry and HDR/subtitle compatibility patches.",
+      "fixIds": ["VRF-texture-ring","VRF-dxgi-output","VRF-hdr-capture","VRF-hdr-lock-order","VRF-hdr-device-notify","VRF-display-luminance","VRF-paused-display"],
       "roles": [
         "edition-seam",
         "native-compatibility"
@@ -63,9 +114,10 @@
     },
     {
       "path": "Source/DX9VideoProcessor.cpp",
-      "maxAdded": 56,
+      "maxAdded": 57,
       "maxRemoved": 27,
       "reason": "Existing subtitle/HDR, source-duration and dynamic-statistics compatibility; no Edition GPU features inserted.",
+      "fixIds": ["VRF-texture-ring"],
       "roles": [
         "native-compatibility"
       ]
@@ -147,9 +199,10 @@
     },
     {
       "path": "Source/Shaders.cpp",
-      "maxAdded": 49,
+      "maxAdded": 53,
       "maxRemoved": 10,
-      "reason": "Thread-safe shader compiler lookup and shared pixel reconstruction/packed-output hooks.",
+      "fixIds": ["VRF-chroma-phase"],
+      "reason": "Thread-safe shader compiler lookup and shared pixel reconstruction/packed-output hooks. Four additional 4:2:0 phase corrections for planar and interleaved D3D9 and D3D11.",
       "roles": [
         "edition-seam",
         "native-compatibility"
@@ -186,9 +239,10 @@
     },
     {
       "path": "Source/VideoRenderer.cpp",
-      "maxAdded": 309,
-      "maxRemoved": 311,
+      "maxAdded": 331,
+      "maxRemoved": 324,
       "reason": "Native key tables/read/write and startup-only tuning have one owner in the renderer, shared with presets; Edition is composed through explicit hooks. Snapshot locking and save error semantics remain intact.",
+      "fixIds": ["VRF-subtitle-clear","VRF-display-reentry","VRF-paused-display"],
       "roles": [
         "edition-seam",
         "native-compatibility"
@@ -196,9 +250,10 @@
     },
     {
       "path": "Source/VideoRenderer.h",
-      "maxAdded": 50,
-      "maxRemoved": 1,
+      "maxAdded": 51,
+      "maxRemoved": 2,
       "reason": "Edition state fragments plus narrow source/window/control override declarations.",
+      "fixIds": ["VRF-paused-display"],
       "roles": [
         "edition-seam",
         "native-compatibility"

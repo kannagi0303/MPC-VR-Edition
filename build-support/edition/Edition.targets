@@ -68,6 +68,7 @@
     <ClCompile Include="DX11VideoProcessorSvdLut.cpp" />
     <ClCompile Include="Edition\DX11AdaptiveTone.cpp" />
     <ClInclude Include="Edition\AdaptiveToneShot.h" />
+    <ClInclude Include="Edition\Fixes\SubtitleUpload.h" />
     <ClInclude Include="Edition\SceneLut.h" />
     <ClInclude Include="Edition\SceneAnalysis.inc" />
     <ClInclude Include="Edition\SceneOutput.inc" />

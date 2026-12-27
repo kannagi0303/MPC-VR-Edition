@@ -272,6 +272,7 @@ void ShaderGetPixels(
 			}
 			else if (chromaScaling == CHROMA_CatmullRom && fmtParams.Subsampling == 420) {
 				code += std::format("float2 t = frac(input.Tex * (wh*0.5)){};\n", strChromaPos2); // Very strange, but it works.
+				code.append("input.Tex += floor(t) * dxdy2; t = frac(t);\n"); // [VRF-chroma-phase]
 				code.append(code_CatmullRom_weights);
 				for (int y = 0; y < 4; y++) {
 					for (int x = 0; x < 4; x++) {
@@ -321,6 +322,7 @@ void ShaderGetPixels(
 			}
 			else if (chromaScaling == CHROMA_CatmullRom && fmtParams.Subsampling == 420) {
 				code += std::format("float2 t = frac(input.Tex * (wh*0.5)){};\n", strChromaPos2); // I don't know why, but it works.
+				code.append("input.Tex += floor(t) * dxdy2; t = frac(t);\n"); // [VRF-chroma-phase]
 				code.append(code_CatmullRom_weights);
 				code.append("float2 c00,c10,c20,c30,c01,c11,c21,c31,c02,c12,c22,c32,c03,c13,c23,c33;\n");
 				for (int y = 0; y < 4; y++) {
@@ -466,6 +468,7 @@ void ShaderGetPixels(
 					"float2 t = frac(pos);\n"
 					"pos -= t;\n");
 				code += std::format("t = t{};\n", strChromaPos2);
+				code.append("pos += floor(t); t = frac(t);\n"); // [VRF-chroma-phase]
 				code.append(code_CatmullRom_weights);
 				for (int y = 0; y < 4; y++) {
 					for (int x = 0; x < 4; x++) {
@@ -525,6 +528,7 @@ void ShaderGetPixels(
 					"float2 t = frac(pos);\n"
 					"pos -= t;\n");
 				code += std::format("t = t{};\n", strChromaPos2);
+				code.append("pos += floor(t); t = frac(t);\n"); // [VRF-chroma-phase]
 				code.append(code_CatmullRom_weights);
 				code.append("float2 c00,c10,c20,c30,c01,c11,c21,c31,c02,c12,c22,c32,c03,c13,c23,c33;\n");
 				for (int y = 0; y < 4; y++) {

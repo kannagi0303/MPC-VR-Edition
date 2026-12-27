@@ -6,6 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+& (Join-Path $PSScriptRoot 'check-edition-fixes.ps1')
 $projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $referenceDirectory = (Resolve-Path -LiteralPath $ReferenceRoot).Path
 $baseline = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'upstream-baseline.json') -Raw | ConvertFrom-Json

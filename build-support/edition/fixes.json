@@ -1,0 +1,794 @@
+{
+  "schemaVersion": 1,
+  "fixes": [
+    {
+      "id": "VRF-lanczos3-taps",
+      "behavior": "upscale.lanczos3.kernel",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/HumbleUser33/MPCVR-Plus/commit/3611b073dbbd2e4700a47b8e285a2a7cca48f37c",
+        "https://github.com/nanaka5437/VideoRenderer/commit/11775ea05dae8c9d462fc15ef580156592e5ae42"
+      ],
+      "checks": [
+        "D3D11 Q1 is one texel left of Q2 on each axis.",
+        "Both D3D9 and D3D11 use sinc(x/3) for both window halves."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Shaders/d3d11/ps_interpolation_lanczos3.hlsl",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "before": "        float4 Q1 = tex.Sample(samp, float2((pos - 1.5) * dxdy.x, input.Tex.y));",
+              "after": "        float4 Q1 = tex.Sample(samp, float2((pos - 0.5) * dxdy.x, input.Tex.y));"
+            },
+            {
+              "before": "        float4 Q1 = tex.Sample(samp, float2(input.Tex.x, (pos - 1.5) * dxdy.y));",
+              "after": "        float4 Q1 = tex.Sample(samp, float2(input.Tex.x, (pos - 0.5) * dxdy.y));"
+            },
+            {
+              "before": "        float3 wset0s = wset0 * .5;",
+              "after": "        float3 wset0s = wset0 / 3.0;"
+            },
+            {
+              "before": "        float3 wset1s = wset1 * .5;",
+              "after": "        float3 wset1s = wset1 / 3.0;"
+            }
+          ]
+        },
+        {
+          "path": "Shaders/d3d9/interpolation_lanczos3.hlsl",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "before": "        float3 wset0s = wset0*.5;",
+              "after": "        float3 wset0s = wset0 / 3.0;"
+            },
+            {
+              "before": "        float3 wset1s = wset1*.5;",
+              "after": "        float3 wset1s = wset1 / 3.0;"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-chroma-phase",
+      "behavior": "chroma.catmull-rom.420.segment",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/HumbleUser33/MPCVR-Plus/commit/b23e88177ab882d121baa58bd481fc4a3871d67d"
+      ],
+      "checks": [
+        "For negative phases, move the 4x4 chroma footprint back one texel on the affected axes and wrap t into [0,1).",
+        "Cover both two- and three-plane 4:2:0 on D3D9 and D3D11, including the shared D3D11 compute path."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/Shaders.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "after": "\t\t\t\tcode.append(\"input.Tex += floor(t) * dxdy2; t = frac(t);\\n\");",
+              "occurrences": 2
+            },
+            {
+              "after": "\t\t\t\tcode.append(\"pos += floor(t); t = frac(t);\\n\");",
+              "occurrences": 2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-downscale-phase",
+      "behavior": "downscale.d3d11.convolution.center",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/62de92bb615127adb200ecb011872e7111f4c263",
+        "https://github.com/HumbleUser33/MPCVR-Plus/commit/8e6e38c9e2400f554743f0db43084d8adac57f19"
+      ],
+      "checks": [
+        "Only remove the extra half texel at the D3D11 convolution center. Keep n + 0.5 in weights and sampling on both axes."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Shaders/d3d11/ps_convolution.hlsl",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "before": "    float pos = input.Tex[AXIS] * wh[AXIS] + 0.5;",
+              "after": "    float pos = input.Tex[AXIS] * wh[AXIS];"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-subtitle-upload",
+      "behavior": "subtitle.d3d11.upload",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/HumbleUser33/MPCVR-Plus/commit/b15a597e0e67855d267a178d3d8e05eb6e1bf2be"
+      ],
+      "checks": [
+        "Reuse only the committed revision and exact copy rectangle, including the stretch border.",
+        "Invalidate on pixel writes, recycling, texture release and failed Map. Keep drawing every frame."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/SubPic/DX11SubPic.h",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "after": "#include \"../Edition/Fixes/SubtitleUpload.h\"",
+              "inserted": true
+            },
+            {
+              "after": "\tedition::fixes::SubtitleContent content;",
+              "inserted": true
+            },
+            {
+              "after": "\tedition::fixes::SubtitleUpload m_upload;",
+              "inserted": true
+            }
+          ]
+        },
+        {
+          "path": "Source/SubPic/DX11SubPic.cpp",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "after": "\tpDstMemPic->content.Written();",
+              "inserted": true
+            },
+            {
+              "after": "\tm_MemPic.content.Written();",
+              "inserted": true,
+              "occurrences": 2
+            },
+            {
+              "after": "\tm_MemPic.content.revision = 0;",
+              "inserted": true
+            },
+            {
+              "after": "\tm_upload.Reset();",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tpMemPic.content = {};",
+              "inserted": true
+            },
+            {
+              "after": "\tconst bool upload = m_upload.Begin(memPic.content, copyRect);",
+              "inserted": true
+            },
+            {
+              "before": "\tif (texDesc.Usage == D3D11_USAGE_DYNAMIC) {",
+              "after": "\tif (upload && texDesc.Usage == D3D11_USAGE_DYNAMIC) {"
+            },
+            {
+              "after": "\t\tif (FAILED(hr)) return hr;",
+              "inserted": true
+            },
+            {
+              "before": "\telse {",
+              "after": "\telse if (upload) {"
+            },
+            {
+              "after": "\tif (upload) m_upload.Commit(memPic.content, copyRect);",
+              "inserted": true
+            }
+          ]
+        },
+        {
+          "path": "Source/Edition/Fixes/SubtitleUpload.h",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "after": "class SubtitleUpload final {"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-subtitle-unlock",
+      "behavior": "subtitle.provider.lock-lifetime",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/ceb78fe9866a6b5a922be49bc79a806548fd36f2"
+      ],
+      "checks": [
+        "Release the provider exactly once after the inner queue lock on allocation failure and normal completion."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/SubPic/SubPicQueueImpl.cpp",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "after": "\t\t\tstruct ProviderUnlock {",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\tISubPicProvider* provider;",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t~ProviderUnlock() { provider->Unlock(); }",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t} unlockOnExit{pSubPicProvider.p};",
+              "inserted": true
+            },
+            {
+              "before": "\t\t\tpSubPicProvider->Unlock();\n\t\t}",
+              "after": "\t\t} // Release the provider after all queue locks."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-subtitle-clear",
+      "behavior": "subtitle.consumer.connection",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/HumbleUser33/MPCVR-Plus/commit/4b8f0cdb7e69e994f16b4b1f5931fa4fd66d9a28",
+        "https://github.com/nanaka5437/VideoRenderer/commit/dbbe4341becbe82d2bc90399e627b1fcee231301"
+      ],
+      "checks": [
+        "Clear and disconnect tolerate an absent queue. Reject null providers before callbacks."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/VideoRenderer.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\treturn m_pSubPicQueue->Invalidate(clearNewerThan);",
+              "after": "\treturn m_pSubPicQueue ? m_pSubPicQueue->Invalidate(clearNewerThan) : S_OK;"
+            },
+            {
+              "after": "\tCheckPointer(subtitleRenderer, E_POINTER);",
+              "inserted": true
+            },
+            {
+              "before": "\t\tISubPicAllocator* pSubPicAllocator = m_VideoProcessor->GetSubPicAllocator();",
+              "after": "\t\tISubPicAllocator* pSubPicAllocator = m_VideoProcessor ? m_VideoProcessor->GetSubPicAllocator() : nullptr;"
+            },
+            {
+              "before": "\treturn m_pSubPicQueue->SetSubPicProvider(m_pSubPicProvider);",
+              "after": "\treturn m_pSubPicQueue ? m_pSubPicQueue->SetSubPicProvider(m_pSubPicProvider) : S_OK;"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-texture-ring",
+      "behavior": "postscale.texture.capacity",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/390617b5765bf09793105e9cb7ec4c90c7c9f167"
+      ],
+      "checks": [
+        "Count only successful allocations in Create and CheckCreate.",
+        "Reject insufficient capacity before using one or two ping-pong textures."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/DX9Helper.h",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "before": "\t\tsize++;",
+              "after": "\t\tsize = (hr == S_OK) ? 1u : 0u;"
+            },
+            {
+              "before": "\t\t\tsize++;",
+              "after": "\t\t\tif (hr == S_OK) size = 2;"
+            },
+            {
+              "before": "\t\t\tsize++;",
+              "after": "\t\t\tsize = (hr == S_OK) ? 1u : 0u;"
+            },
+            {
+              "before": "\t\t\t\tsize++;",
+              "after": "\t\t\t\tif (hr == S_OK) size = 2;"
+            }
+          ]
+        },
+        {
+          "path": "Source/DX9VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "after": "\tif (m_TexsPostScale.Size() < (numSteps > 1 ? 2u : numSteps)) return E_FAIL;",
+              "inserted": true
+            }
+          ]
+        },
+        {
+          "path": "Source/DX11Helper.h",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\t\tsize++;",
+              "after": "\t\tsize = (hr == S_OK) ? 1u : 0u;"
+            },
+            {
+              "before": "\t\t\tsize++;",
+              "after": "\t\t\tif (hr == S_OK) size = 2;"
+            },
+            {
+              "before": "\t\t\tsize++;",
+              "after": "\t\t\tsize = (hr == S_OK) ? 1u : 0u;"
+            },
+            {
+              "before": "\t\t\t\tsize++;",
+              "after": "\t\t\t\tif (hr == S_OK) size = 2;"
+            }
+          ]
+        },
+        {
+          "path": "Source/DX11VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "after": "\tif (postScale.Size() < (numSteps > 1 ? 2u : numSteps)) return E_FAIL;",
+              "inserted": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-dxgi-output",
+      "behavior": "dxgi.adapter-output.enumeration",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/clsid2/MPCVideoRenderer/commit/fcfb955468b48eeaadfc5f9dd443d0895aeff690"
+      ],
+      "checks": [
+        "Stop the affected enumeration on errors and null interfaces, including HDR display lookup."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/DX11VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\tfor (UINT adapter = 0; m_pDXGIFactory1->EnumAdapters(adapter, &pDXGIAdapter) != DXGI_ERROR_NOT_FOUND; ++adapter) {",
+              "after": "\tfor (UINT adapter = 0; S_OK == m_pDXGIFactory1->EnumAdapters(adapter, &pDXGIAdapter) && pDXGIAdapter; ++adapter) {"
+            },
+            {
+              "before": "\t\tfor (UINT output = 0; pDXGIAdapter->EnumOutputs(output, &pDXGIOutput) != DXGI_ERROR_NOT_FOUND; ++output) {",
+              "after": "\t\tfor (UINT output = 0; S_OK == pDXGIAdapter->EnumOutputs(output, &pDXGIOutput) && pDXGIOutput; ++output) {"
+            },
+            {
+              "before": "\t\t\t\t\tfor (UINT i = 0; m_pDXGIFactory1->EnumAdapters1(i, &pDXGIAdapter) != DXGI_ERROR_NOT_FOUND; ++i) {",
+              "after": "\t\t\t\t\tfor (UINT i = 0; S_OK == m_pDXGIFactory1->EnumAdapters1(i, &pDXGIAdapter) && pDXGIAdapter; ++i) {"
+            },
+            {
+              "before": "\t\t\t\t\t\tfor (UINT j = 0; pDXGIAdapter->EnumOutputs(j, &pDXGIOutput) != DXGI_ERROR_NOT_FOUND; ++j) {",
+              "after": "\t\t\t\t\t\tfor (UINT j = 0; S_OK == pDXGIAdapter->EnumOutputs(j, &pDXGIOutput) && pDXGIOutput; ++j) {"
+            }
+          ]
+        },
+        {
+          "path": "Source/DX11Helper.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\twhile (SUCCEEDED(pDXGIFactory->EnumAdapters(adapter, &pDXGIAdapter))) {",
+              "after": "\twhile (S_OK == pDXGIFactory->EnumAdapters(adapter, &pDXGIAdapter) && pDXGIAdapter) {"
+            },
+            {
+              "before": "\t\twhile (SUCCEEDED(pDXGIAdapter->EnumOutputs(output, &pDXGIOutput))) {",
+              "after": "\t\twhile (S_OK == pDXGIAdapter->EnumOutputs(output, &pDXGIOutput) && pDXGIOutput) {"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-pq-alpha",
+      "behavior": "hdr.pq-to-sdr.preserve-alpha",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/7878d69b2f2244935f54356f426c6a34af1be114"
+      ],
+      "checks": [
+        "Keep input alpha unchanged for transparent, partial and opaque pixels on both renderers. Preserve RGB tone mapping."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Shaders/d3d11/ps_convert_pq_to_sdr.hlsl",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "after": "    const float alpha = color.a;",
+              "inserted": true
+            },
+            {
+              "before": "    color = pow(color, 1.0 / 2.2);",
+              "after": "    color.rgb = pow(color.rgb, 1.0 / 2.2);"
+            },
+            {
+              "before": "    return color;",
+              "after": "    return float4(color.rgb, alpha);"
+            }
+          ]
+        },
+        {
+          "path": "Shaders/d3d9/convert_pq_to_sdr.hlsl",
+          "restoreBlob": true,
+          "lines": [
+            {
+              "after": "    const float alpha = color.a;",
+              "inserted": true
+            },
+            {
+              "before": "    color = pow(color, 1.0 / 2.2);",
+              "after": "    color.rgb = pow(color.rgb, 1.0 / 2.2);"
+            },
+            {
+              "before": "    return color;",
+              "after": "    return float4(color.rgb, alpha);"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-hdr-capture",
+      "behavior": "dx11.capture.restore-post-scale",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/HumbleUser33/MPCVR-Plus/commit/80f1bb7f3c2f14afe48a2769e597407ad8b85692"
+      ],
+      "checks": [
+        "Recount post-scale passes after restoring HDR shaders, including failed capture. Check Dolby Vision playback after screenshots."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/DX11VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\tUpdateTexures();\n\tUpdatePostScaleTexures();",
+              "after": "\tUpdateTexures();"
+            },
+            {
+              "after": "\tUpdatePostScaleTexures();",
+              "inserted": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-display-reentry",
+      "behavior": "display.notification.atomic-entry",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/c2812fd04d17781beaf54757f54d6c8163452a3e"
+      ],
+      "checks": [
+        "Allow one display-change handler at a time. Nested notifications must not clear the outer guard."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/VideoRenderer.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\tif (m_bDisplayModeChanging) {",
+              "after": "\tif (m_bDisplayModeChanging.exchange(true)) {"
+            },
+            {
+              "before": "\tm_bDisplayModeChanging = true;",
+              "after": "\tstruct DisplayChangeGuard {"
+            },
+            {
+              "after": "\t\tstd::atomic_bool& active;",
+              "inserted": true
+            },
+            {
+              "after": "\t\t~DisplayChangeGuard() { active = false; }",
+              "inserted": true
+            },
+            {
+              "after": "\t} guard{m_bDisplayModeChanging};",
+              "inserted": true
+            },
+            {
+              "before": "\tUpdateDisplayInfo();\n\n\tm_bDisplayModeChanging = false;",
+              "after": "\tUpdateDisplayInfo();"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-hdr-lock-order",
+      "behavior": "dx11.reset.renderer-before-hdr",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/c2812fd04d17781beaf54757f54d6c8163452a3e"
+      ],
+      "checks": [
+        "Acquire renderer before HDR during Reset. Skip stopped and cancelled playback. Do not widen the parent window handler lock scope."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/DX11VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\tCAutoLock cRendererLock(&m_HDRToggleLock);",
+              "after": "\tconst auto ticket = m_pFilter->m_playbackCancel.Capture();"
+            },
+            {
+              "after": "\tif (ticket->Cancelled() && m_pFilter->m_filterState == State_Stopped) return S_FALSE;",
+              "inserted": true,
+              "occurrences": 2
+            },
+            {
+              "after": "\tCAutoLock cRendererLock(&m_pFilter->m_RendererLock);",
+              "inserted": true
+            },
+            {
+              "after": "\tCAutoLock cHdrLock(&m_HDRToggleLock);",
+              "inserted": true
+            },
+            {
+              "before": "\t\t\t\t\tCAutoLock cRendererLock(&m_pFilter->m_RendererLock);\n\t\t\t\t\tReleaseSwapChain();",
+              "after": "\t\t\t\t\tReleaseSwapChain();"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-hdr-device-notify",
+      "behavior": "dx11.reset.notify-decoder",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/d015c70de47f44e4fac81e3759994a36a28d36dd"
+      ],
+      "checks": [
+        "Notify the graph once after a successful direct device change. Same adapter, failed creation and stopping must not notify."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/DX11VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\t\t\t\t\t\tInit(m_hWnd, true);",
+              "after": "\t\t\t\t\t\tbool changed = false;"
+            },
+            {
+              "after": "\t\t\t\t\t\tif (Init(m_hWnd, true, &changed) == S_OK && changed &&",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t\t\t!(m_pFilter->m_filterState == State_Stopped && m_pFilter->m_playbackCancel.Capture()->Cancelled())) {",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t\t\tm_pFilter->DoAfterChangingDevice();",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t\t}",
+              "inserted": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-display-luminance",
+      "behavior": "dx11.hdr.refresh-output-description",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/DuYves886/VideoRenderer/commit/89f9420f22db37e621b3e822aacc22b267135051"
+      ],
+      "checks": [
+        "Refresh stale DXGI enumeration after HDR toggle, ignore detached outputs and invalid luminance. Never poll the render path."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/DX11VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "after": "\t\t\t\t\tif (!m_pDXGIFactory1->IsCurrent()) {",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t\tCComPtr<IDXGIFactory1> current;",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t\tif (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&current))) || !current) return;",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t\tm_pDXGIFactory1 = current;",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t}",
+              "inserted": true
+            },
+            {
+              "before": "\t\t\t\t\t\t\tif (SUCCEEDED(pDXGIOutput->GetDesc(&desc)) && desc.Monitor == hMonitor) {",
+              "after": "\t\t\t\t\t\t\tif (SUCCEEDED(pDXGIOutput->GetDesc(&desc)) && desc.AttachedToDesktop && desc.Monitor == hMonitor) {"
+            },
+            {
+              "before": "\t\t\t\t\t\t\t\t\tif (SUCCEEDED(pDXGIOutput6->GetDesc1(&desc))) {",
+              "after": "\t\t\t\t\t\t\t\t\tif (SUCCEEDED(pDXGIOutput6->GetDesc1(&desc)) && std::isfinite(desc.MaxLuminance)"
+            },
+            {
+              "after": "\t\t\t\t\t\t\t\t\t\t\t&& desc.MaxLuminance >= 0.f && double(desc.MaxLuminance) <= UINT_MAX) {",
+              "inserted": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "VRF-paused-display",
+      "behavior": "dx11.display.paused-redraw",
+      "reviewedUpstream": "b74b4be2e6a3452412399ee14b5e2a27d779c53e",
+      "sources": [
+        "https://github.com/nanaka5437/VideoRenderer/commit/5cf95a17946cdde269f764429f29b5ec35cab314"
+      ],
+      "checks": [
+        "Redraw only valid paused DX11 pictures on external display changes. Never feed a sample back into delivery or clear an empty buffer.",
+        "Keep a progressive VP frame across same-device HDR rebuild only outside buffered presentation and cancellation."
+      ],
+      "requires": [],
+      "sites": [
+        {
+          "path": "Source/DX11VideoProcessor.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\t\t\tInitMediaType(&m_pFilter->m_inputMT);",
+              "after": "\t\t\tconst auto paused = m_pFilter->m_filterState == State_Paused && m_pFilter->m_bValidBuffer"
+            },
+            {
+              "after": "\t\t\t\t&& !m_pFilter->m_bFlushing && !m_pFilter->m_Stepping",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t&& !m_bInterlaced && !m_completedLast && !CompletedFramesPending() && !m_completingSample && m_D3D11VP.IsReady();",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tconst auto pauseTicket = paused ? m_pFilter->m_playbackCancel.Capture() : nullptr;",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tconst auto held = pauseTicket && !pauseTicket->Cancelled() ? m_D3D11VP.HoldFrame() : CD3D11VP::HeldFrame{};",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tconst BOOL initialized = InitMediaType(&m_pFilter->m_inputMT);",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tif (initialized && pauseTicket && held.pTexture && m_D3D11VP.IsReady() && !pauseTicket->Cancelled()",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\t&& m_pFilter->m_filterState == State_Paused && !m_pFilter->m_bFlushing && !m_pFilter->m_Stepping) {",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\tm_D3D11VP.RestoreFrame(held, m_pDeviceContext, m_SampleFormat);",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\tif (m_D3D11VP.HoldFrame().pTexture && !pauseTicket->Cancelled() && m_pFilter->m_filterState == State_Paused)",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t}",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\t\t\tm_pFilter->m_bValidBuffer = true;",
+              "inserted": true
+            }
+          ]
+        },
+        {
+          "path": "Source/VideoRenderer.h",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\tHRESULT Redraw();",
+              "after": "\tHRESULT Redraw(bool pausedDisplay = false);"
+            }
+          ]
+        },
+        {
+          "path": "Source/VideoRenderer.cpp",
+          "restoreBlob": false,
+          "lines": [
+            {
+              "before": "\t\tm_VideoProcessor->Reset(true);",
+              "after": "\t\tconst auto reset = m_VideoProcessor->Reset(true);"
+            },
+            {
+              "after": "\t\tif (reset == S_OK && m_filterState == State_Paused && m_VideoProcessor->Type() == VP_DX11) Redraw(true);",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tif (displayResult == S_OK && m_filterState == State_Paused && m_VideoProcessor->Type() == VP_DX11) Redraw(true);",
+              "inserted": true
+            },
+            {
+              "before": "HRESULT CMpcVideoRenderer::Redraw()",
+              "after": "HRESULT CMpcVideoRenderer::Redraw(bool pausedDisplay)"
+            },
+            {
+              "before": "\tconst auto bDrawFrame = m_bValidBuffer && m_filterState != State_Stopped;",
+              "after": "\tconst auto bDrawFrame = m_bValidBuffer && m_filterState != State_Stopped;"
+            },
+            {
+              "after": "\tif (pausedDisplay && (!bDrawFrame || m_filterState != State_Paused || m_bFlushing ||",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tm_Stepping || displayTicket->Cancelled())) return S_FALSE;",
+              "inserted": true
+            },
+            {
+              "after": "\tconst auto displayTicket = pausedDisplay ? m_playbackCancel.Capture() : nullptr;",
+              "inserted": true
+            },
+            {
+              "after": "\tif (displayTicket && displayTicket->Cancelled()) return S_FALSE;",
+              "inserted": true
+            },
+            {
+              "after": "\t\t\tHRESULT displayResult = S_FALSE;",
+              "inserted": true
+            },
+            {
+              "before": "\t\t\t\tInit(true);",
+              "after": "\t\t\t\tdisplayResult = Init(true);"
+            },
+            {
+              "before": "\t\t\t\tm_VideoProcessor->Reset(false);",
+              "after": "\t\t\t\tdisplayResult = m_VideoProcessor->Reset(false);"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

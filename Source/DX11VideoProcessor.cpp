@@ -451,9 +451,9 @@ CDX11VideoProcessor::CDX11VideoProcessor(CMpcVideoRenderer* pFilter, const Setti
 	MH_EnableHook(MH_ALL_HOOKS);
 
 	CComPtr<IDXGIAdapter> pDXGIAdapter;
-	for (UINT adapter = 0; m_pDXGIFactory1->EnumAdapters(adapter, &pDXGIAdapter) != DXGI_ERROR_NOT_FOUND; ++adapter) {
+	for (UINT adapter = 0; S_OK == m_pDXGIFactory1->EnumAdapters(adapter, &pDXGIAdapter) && pDXGIAdapter; ++adapter) { // [VRF-dxgi-output]
 		CComPtr<IDXGIOutput> pDXGIOutput;
-		for (UINT output = 0; pDXGIAdapter->EnumOutputs(output, &pDXGIOutput) != DXGI_ERROR_NOT_FOUND; ++output) {
+		for (UINT output = 0; S_OK == pDXGIAdapter->EnumOutputs(output, &pDXGIOutput) && pDXGIOutput; ++output) { // [VRF-dxgi-output]
 			DXGI_OUTPUT_DESC desc{};
 			if (SUCCEEDED(pDXGIOutput->GetDesc(&desc))) {
 				DisplayConfig_t displayConfig = {};
@@ -1801,7 +1801,18 @@ HRESULT CDX11VideoProcessor::InitSwapChain(bool bWindowChanged)
 
 		if ((m_bHdrPassthrough || m_bHdrLocalToneMapping) && SourceIsHDR10orHLG()) {
 			m_bHdrAllowSwitchDisplay = false;
-			InitMediaType(&m_pFilter->m_inputMT);
+			const auto paused = m_pFilter->m_filterState == State_Paused && m_pFilter->m_bValidBuffer // [VRF-paused-display]
+				&& !m_pFilter->m_bFlushing && !m_pFilter->m_Stepping // [VRF-paused-display]
+				&& !m_bInterlaced && !m_completedLast && !CompletedFramesPending() && !m_completingSample && m_D3D11VP.IsReady(); // [VRF-paused-display]
+			const auto pauseTicket = paused ? m_pFilter->m_playbackCancel.Capture() : nullptr; // [VRF-paused-display]
+			const auto held = pauseTicket && !pauseTicket->Cancelled() ? m_D3D11VP.HoldFrame() : CD3D11VP::HeldFrame{}; // [VRF-paused-display]
+			const BOOL initialized = InitMediaType(&m_pFilter->m_inputMT); // [VRF-paused-display]
+			if (initialized && pauseTicket && held.pTexture && m_D3D11VP.IsReady() && !pauseTicket->Cancelled() // [VRF-paused-display]
+					&& m_pFilter->m_filterState == State_Paused && !m_pFilter->m_bFlushing && !m_pFilter->m_Stepping) { // [VRF-paused-display]
+				m_D3D11VP.RestoreFrame(held, m_pDeviceContext, m_SampleFormat); // [VRF-paused-display]
+				if (m_D3D11VP.HoldFrame().pTexture && !pauseTicket->Cancelled() && m_pFilter->m_filterState == State_Paused) // [VRF-paused-display]
+					m_pFilter->m_bValidBuffer = true; // [VRF-paused-display]
+			} // [VRF-paused-display]
 			m_bHdrAllowSwitchDisplay = true;
 
 			if (m_pDXGISwapChain1) {
@@ -1890,17 +1901,23 @@ HRESULT CDX11VideoProcessor::InitSwapChain(bool bWindowChanged)
 			if (m_pDXGIFactory1) {
 				[&] {
 					const auto hMonitor = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
+					if (!m_pDXGIFactory1->IsCurrent()) { // [VRF-display-luminance]
+						CComPtr<IDXGIFactory1> current; // [VRF-display-luminance]
+						if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&current))) || !current) return; // [VRF-display-luminance]
+						m_pDXGIFactory1 = current; // [VRF-display-luminance]
+					} // [VRF-display-luminance]
 
 					CComPtr<IDXGIAdapter1> pDXGIAdapter;
-					for (UINT i = 0; m_pDXGIFactory1->EnumAdapters1(i, &pDXGIAdapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+					for (UINT i = 0; S_OK == m_pDXGIFactory1->EnumAdapters1(i, &pDXGIAdapter) && pDXGIAdapter; ++i) { // [VRF-dxgi-output]
 						CComPtr<IDXGIOutput> pDXGIOutput;
-						for (UINT j = 0; pDXGIAdapter->EnumOutputs(j, &pDXGIOutput) != DXGI_ERROR_NOT_FOUND; ++j) {
+						for (UINT j = 0; S_OK == pDXGIAdapter->EnumOutputs(j, &pDXGIOutput) && pDXGIOutput; ++j) { // [VRF-dxgi-output]
 							DXGI_OUTPUT_DESC desc;
-							if (SUCCEEDED(pDXGIOutput->GetDesc(&desc)) && desc.Monitor == hMonitor) {
+							if (SUCCEEDED(pDXGIOutput->GetDesc(&desc)) && desc.AttachedToDesktop && desc.Monitor == hMonitor) { // [VRF-display-luminance]
 								CComPtr<IDXGIOutput6> pDXGIOutput6;
 								if (SUCCEEDED(pDXGIOutput->QueryInterface(IID_PPV_ARGS(&pDXGIOutput6)))) {
 									DXGI_OUTPUT_DESC1 desc;
-									if (SUCCEEDED(pDXGIOutput6->GetDesc1(&desc))) {
+									if (SUCCEEDED(pDXGIOutput6->GetDesc1(&desc)) && std::isfinite(desc.MaxLuminance) // [VRF-display-luminance]
+											&& desc.MaxLuminance >= 0.f && double(desc.MaxLuminance) <= UINT_MAX) { // [VRF-display-luminance]
 										auto MaxLuminance = static_cast<UINT>(desc.MaxLuminance);
 										if (MaxLuminance != m_MaxDisplayLuminance) {
 											m_MaxDisplayLuminance = MaxLuminance;
@@ -3728,6 +3745,7 @@ HRESULT CDX11VideoProcessor::Process(ID3D11Texture2D* pRenderTarget, const CRect
 
 	const UINT numSteps = GetPostScaleSteps();
 	auto& postScale = processingPostScale ? *processingPostScale : m_TexsPostScale;
+	if (postScale.Size() < (numSteps > 1 ? 2u : numSteps)) return E_FAIL; // [VRF-texture-ring]
 
 	const auto* editionSource = SelectEditionProcessingSource(srcRect, dstRect, second,
 		allowDlssSR, timestamp, overlayInputHandled, preparedSource, rSrc);
@@ -3906,7 +3924,11 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 {
 	DLog(L"CDX11VideoProcessor::Reset({})", bDisplayModeChange);
 
-	CAutoLock cRendererLock(&m_HDRToggleLock);
+	const auto ticket = m_pFilter->m_playbackCancel.Capture(); // [VRF-hdr-lock-order]
+	if (ticket->Cancelled() && m_pFilter->m_filterState == State_Stopped) return S_FALSE; // [VRF-hdr-lock-order]
+	CAutoLock cRendererLock(&m_pFilter->m_RendererLock); // [VRF-hdr-lock-order]
+	if (ticket->Cancelled() && m_pFilter->m_filterState == State_Stopped) return S_FALSE; // [VRF-hdr-lock-order]
+	CAutoLock cHdrLock(&m_HDRToggleLock); // [VRF-hdr-lock-order]
 
 	if (bDisplayModeChange) {
 		if (m_bDisplayModeChangeAfterHDRToggle) {
@@ -3926,13 +3948,16 @@ HRESULT CDX11VideoProcessor::Reset(bool bDisplayModeChange)
 				m_bHDRModeChangeOutside = true;
 
 				if (m_pFilter->m_inputMT.IsValid()) {
-					CAutoLock cRendererLock(&m_pFilter->m_RendererLock);
-					ReleaseSwapChain();
+					ReleaseSwapChain(); // [VRF-hdr-lock-order]
 
 					if (m_iSwapEffect == SWAPEFFECT_Discard && !displayConfig.HDREnabled()) {
 						m_pFilter->Init(true);
 					} else {
-						Init(m_hWnd, true);
+						bool changed = false; // [VRF-hdr-device-notify]
+						if (Init(m_hWnd, true, &changed) == S_OK && changed && // [VRF-hdr-device-notify]
+							!(m_pFilter->m_filterState == State_Stopped && m_pFilter->m_playbackCancel.Capture()->Cancelled())) { // [VRF-hdr-device-notify]
+							m_pFilter->DoAfterChangingDevice(); // [VRF-hdr-device-notify]
+						} // [VRF-hdr-device-notify]
 					}
 				}
 			}
@@ -4025,8 +4050,7 @@ HRESULT CDX11VideoProcessor::GetCurentImage(long *pDIBImage)
 
 	m_videoRect  = backupVidRect;
 	m_windowRect = backupWndRect;
-	UpdateTexures();
-	UpdatePostScaleTexures();
+	UpdateTexures(); // [VRF-hdr-capture]
 
 	if (bHdrPassthrough) {
 		if (m_D3D11VP.IsReady()) {
@@ -4047,6 +4071,7 @@ HRESULT CDX11VideoProcessor::GetCurentImage(long *pDIBImage)
 			DLogIf(m_pPSHDR10ToneMapping, L"CDX11VideoProcessor::InitMediaType() m_pPSHDR10ToneMapping(type: '{}') created", m_iHdrLocalToneMappingType);
 		}
 	}
+	UpdatePostScaleTexures(); // [VRF-hdr-capture]
 
 	if (FAILED(hr)) {
 		return hr;

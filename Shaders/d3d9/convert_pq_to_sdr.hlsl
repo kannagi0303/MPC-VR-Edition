@@ -11,6 +11,7 @@ float4 parameters : register(c0);
 float4 main(float2 tex : TEXCOORD0) : COLOR
 {
     float4 color = tex2D(s0, tex); // original pixel
+    const float alpha = color.a; // [VRF-pq-alpha]
 
     // PQ to Linear
     color = saturate(color);
@@ -21,7 +22,7 @@ float4 main(float2 tex : TEXCOORD0) : COLOR
 
     // Linear to sRGB
     color = saturate(color);
-    color = pow(color, 1.0 / 2.2);
+    color.rgb = pow(color.rgb, 1.0 / 2.2); // [VRF-pq-alpha]
 
-    return color;
+    return float4(color.rgb, alpha); // [VRF-pq-alpha]
 }

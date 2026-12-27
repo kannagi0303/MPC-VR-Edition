@@ -709,6 +709,10 @@ STDMETHODIMP_(bool) CSubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, boo
 		CComPtr<ISubPicProvider> pSubPicProvider;
 		if (SUCCEEDED(GetSubPicProvider(&pSubPicProvider)) && pSubPicProvider
 				&& SUCCEEDED(pSubPicProvider->Lock())) {
+			struct ProviderUnlock { // [VRF-subtitle-unlock]
+				ISubPicProvider* provider; // [VRF-subtitle-unlock]
+				~ProviderUnlock() { provider->Unlock(); } // [VRF-subtitle-unlock]
+			} unlockOnExit{pSubPicProvider.p}; // [VRF-subtitle-unlock]
 			SUBTITLE_TYPE sType = pSubPicProvider->GetType();
 			double fps = m_fps;
 			POSITION pos = pSubPicProvider->GetStartPosition(rtNow, fps);
@@ -779,8 +783,7 @@ STDMETHODIMP_(bool) CSubPicQueueNoThread::LookupSubPic(REFERENCE_TIME rtNow, boo
 				}
 			}
 
-			pSubPicProvider->Unlock();
-		}
+		} // Release the provider after all queue locks. // [VRF-subtitle-unlock]
 	}
 
 	return !!ppSubPic;

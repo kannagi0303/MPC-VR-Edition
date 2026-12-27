@@ -2970,6 +2970,7 @@ HRESULT CDX9VideoProcessor::Process(IDirect3DSurface9* pRenderTarget, const CRec
 	IDirect3DTexture9* pInputTexture = nullptr;
 
 	const UINT numSteps = GetPostScaleSteps();
+	if (m_TexsPostScale.Size() < (numSteps > 1 ? 2u : numSteps)) return E_FAIL; // [VRF-texture-ring]
 
 	if (m_DXVA2VP.IsReady()) {
 		const bool bNeedShaderTransform =

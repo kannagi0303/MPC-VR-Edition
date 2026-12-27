@@ -726,20 +726,22 @@ void CMpcVideoRenderer::UpdateDisplayInfo()
 
 void CMpcVideoRenderer::OnDisplayModeChange(const bool bReset/* = false*/)
 {
-	if (m_bDisplayModeChanging) {
+	if (m_bDisplayModeChanging.exchange(true)) { // [VRF-display-reentry]
 		return;
 	}
 
-	m_bDisplayModeChanging = true;
+	struct DisplayChangeGuard { // [VRF-display-reentry]
+		std::atomic_bool& active; // [VRF-display-reentry]
+		~DisplayChangeGuard() { active = false; } // [VRF-display-reentry]
+	} guard{m_bDisplayModeChanging}; // [VRF-display-reentry]
 
 	if (bReset && !m_VideoProcessor->IsInit()) {
-		m_VideoProcessor->Reset(true);
+		const auto reset = m_VideoProcessor->Reset(true); // [VRF-paused-display]
+		if (reset == S_OK && m_filterState == State_Paused && m_VideoProcessor->Type() == VP_DX11) Redraw(true); // [VRF-paused-display]
 	}
 
 	m_hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
-	UpdateDisplayInfo();
-
-	m_bDisplayModeChanging = false;
+	UpdateDisplayInfo(); // [VRF-display-reentry]
 }
 
 void CMpcVideoRenderer::OnWindowMove()
@@ -747,20 +749,22 @@ void CMpcVideoRenderer::OnWindowMove()
 	if (GetActive()) {
 		const HMONITOR hMon = MonitorFromWindow(m_hWnd, MONITOR_DEFAULTTONEAREST);
 		if (hMon != m_hMon) {
+			HRESULT displayResult = S_FALSE; // [VRF-paused-display]
 			if (m_Sets.bReinitByDisplay) {
 				CAutoLock cRendererLock(&m_RendererLock);
 
-				Init(true);
+				displayResult = Init(true); // [VRF-paused-display]
 			}
 			else if (m_VideoProcessor->Type() == VP_DX11) {
 				CAutoLock cRendererLock(&m_RendererLock);
 
-				m_VideoProcessor->Reset(false);
+				displayResult = m_VideoProcessor->Reset(false); // [VRF-paused-display]
 			}
 
 			m_hMon = hMon;
 			UpdateDisplayInfo();
 			m_VideoProcessor->UpdateStatsByDisplay();
+			if (displayResult == S_OK && m_filterState == State_Paused && m_VideoProcessor->Type() == VP_DX11) Redraw(true); // [VRF-paused-display]
 		}
 	}
 }
@@ -1704,7 +1708,7 @@ STDMETHODIMP CMpcVideoRenderer::GetD3DFullscreen(bool* pbEnabled)
 STDMETHODIMP CMpcVideoRenderer::Clear(REFERENCE_TIME clearNewerThan /* = 0 */)
 {
 	DLog(L"ISubRenderConsumer2::Clear");
-	return m_pSubPicQueue->Invalidate(clearNewerThan);
+	return m_pSubPicQueue ? m_pSubPicQueue->Invalidate(clearNewerThan) : S_OK; // [VRF-subtitle-clear]
 }
 
 // ISubRenderConsumer
@@ -1720,6 +1724,7 @@ STDMETHODIMP CMpcVideoRenderer::GetMerit(ULONG* plMerit)
 STDMETHODIMP CMpcVideoRenderer::Connect(ISubRenderProvider* subtitleRenderer)
 {
 	DLog(L"ISubRenderConsumer::Connect");
+	CheckPointer(subtitleRenderer, E_POINTER); // [VRF-subtitle-clear]
 
 	if (m_pSubPicProvider) {
 		return E_ABORT;
@@ -1734,7 +1739,7 @@ STDMETHODIMP CMpcVideoRenderer::Connect(ISubRenderProvider* subtitleRenderer)
 		hr = pSubConsumer->Connect(subtitleRenderer);
 	}
 	else {
-		ISubPicAllocator* pSubPicAllocator = m_VideoProcessor->GetSubPicAllocator();
+		ISubPicAllocator* pSubPicAllocator = m_VideoProcessor ? m_VideoProcessor->GetSubPicAllocator() : nullptr; // [VRF-subtitle-clear]
 		if (!pSubPicAllocator) {
 			return E_FAIL;
 		}
@@ -1759,7 +1764,7 @@ STDMETHODIMP CMpcVideoRenderer::Disconnect()
 {
 	DLog(L"ISubRenderConsumer::Disconnect");
 	m_pSubPicProvider.Release();
-	return m_pSubPicQueue->SetSubPicProvider(m_pSubPicProvider);
+	return m_pSubPicQueue ? m_pSubPicQueue->SetSubPicProvider(m_pSubPicProvider) : S_OK; // [VRF-subtitle-clear]
 }
 
 STDMETHODIMP CMpcVideoRenderer::DeliverFrame(REFERENCE_TIME start, REFERENCE_TIME stop, LPVOID context, ISubRenderFrame* subtitleFrame)
@@ -1897,10 +1902,14 @@ CComPtr<ISubPic> CMpcVideoRenderer::GetSubPic(REFERENCE_TIME rtStart)
 	return pSubPic;
 }
 
-HRESULT CMpcVideoRenderer::Redraw()
+HRESULT CMpcVideoRenderer::Redraw(bool pausedDisplay) // [VRF-paused-display]
 {
+	const auto displayTicket = pausedDisplay ? m_playbackCancel.Capture() : nullptr; // [VRF-paused-display]
+	if (displayTicket && displayTicket->Cancelled()) return S_FALSE; // [VRF-paused-display]
 	CAutoLock cRendererLock(&m_RendererLock);
-	const auto bDrawFrame = m_bValidBuffer && m_filterState != State_Stopped;
+	const auto bDrawFrame = m_bValidBuffer && m_filterState != State_Stopped; // [VRF-paused-display]
+	if (pausedDisplay && (!bDrawFrame || m_filterState != State_Paused || m_bFlushing || // [VRF-paused-display]
+			m_Stepping || displayTicket->Cancelled())) return S_FALSE; // [VRF-paused-display]
 
 	HRESULT hr = S_OK;
 	if (bDrawFrame) {

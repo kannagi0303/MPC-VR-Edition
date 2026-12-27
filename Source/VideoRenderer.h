@@ -392,6 +392,6 @@ public:
 	bool m_bFullScreen      = false;
 
 private:
-	HRESULT Redraw();
+	HRESULT Redraw(bool pausedDisplay = false); // [VRF-paused-display]
 	void DoAfterChangingDevice();
 };

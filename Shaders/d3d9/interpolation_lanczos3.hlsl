@@ -39,8 +39,8 @@ float4 main(float2 tex : TEXCOORD0) : COLOR
 #endif
         float3 wset0 = float3(2., 1., 0.)*PI+t*PI;
         float3 wset1 = float3(1., 2., 3.)*PI-t*PI;
-        float3 wset0s = wset0*.5;
-        float3 wset1s = wset1*.5;
+        float3 wset0s = wset0 / 3.0; // [VRF-lanczos3-taps]
+        float3 wset1s = wset1 / 3.0; // [VRF-lanczos3-taps]
         float3 w0 = sin(wset0)*sin(wset0s)/(wset0*wset0s);
         float3 w1 = sin(wset1)*sin(wset1s)/(wset1*wset1s);
 

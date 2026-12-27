@@ -27,7 +27,7 @@ static const float ss = 1.0 / scale[AXIS];
 
 float4 main(PS_INPUT input) : SV_Target
 {
-    float pos = input.Tex[AXIS] * wh[AXIS] + 0.5;
+    float pos = input.Tex[AXIS] * wh[AXIS]; // [VRF-downscale-phase]
 
     int low = (int)floor(pos - support);
     int high = (int)ceil(pos + support);

@@ -128,10 +128,10 @@ public:
 		index = 0;
 		size = 0;
 		hr = Texs[0].CheckCreate(pDevice, format, width, height, D3DUSAGE_RENDERTARGET);
-		size++;
+		size = (hr == S_OK) ? 1u : 0u; // [VRF-texture-ring]
 		if (S_OK == hr && num >= 2) {
 			hr = Texs[1].CheckCreate(pDevice, format, width, height, D3DUSAGE_RENDERTARGET);
-			size++;
+			if (hr == S_OK) size = 2; // [VRF-texture-ring]
 		} else {
 			Texs[1].Release();
 		}
@@ -143,10 +143,10 @@ public:
 		HRESULT hr = S_FALSE;
 		if (num >= 1) {
 			hr = Texs[0].Create(pDevice, format, width, height, D3DUSAGE_RENDERTARGET);
-			size++;
+			size = (hr == S_OK) ? 1u : 0u; // [VRF-texture-ring]
 			if (S_OK == hr && num >= 2) {
 				hr = Texs[1].Create(pDevice, format, width, height, D3DUSAGE_RENDERTARGET);
-				size++;
+				if (hr == S_OK) size = 2; // [VRF-texture-ring]
 			}
 		}
 		return hr;

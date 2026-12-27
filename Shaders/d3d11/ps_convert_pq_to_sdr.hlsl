@@ -21,6 +21,7 @@ struct PS_INPUT
 float4 main(PS_INPUT input) : SV_Target
 {
     float4 color = tex.Sample(samp, input.Tex); // original pixel
+    const float alpha = color.a; // [VRF-pq-alpha]
 
     // PQ to Linear
     color = saturate(color);
@@ -31,7 +32,7 @@ float4 main(PS_INPUT input) : SV_Target
 
     // Linear to sRGB
     color = saturate(color);
-    color = pow(color, 1.0 / 2.2);
+    color.rgb = pow(color.rgb, 1.0 / 2.2); // [VRF-pq-alpha]
 
-    return color;
+    return float4(color.rgb, alpha); // [VRF-pq-alpha]
 }
