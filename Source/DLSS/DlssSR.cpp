@@ -115,7 +115,7 @@ struct CDlssSR::Session
 	bool refinedValidatedMotion = false;
 	bool refinedCostMotion = false;
 	bool autoExposure = false;
-	CDlssOpticalFlow flow;
+	std::unique_ptr<CDlssOpticalFlow> flowEngine = std::make_unique<CDlssOpticalFlow>();
 	NVSDK_NGX_Parameter* parameters = nullptr;
 	NVSDK_NGX_Handle* feature = nullptr;
 	REFERENCE_TIME lastPts = -1;
@@ -491,7 +491,8 @@ struct CDlssSR::Session
 		return SUCCEEDED(opened);
 	}
 
-	bool Open(ID3D11Device1* renderDevice, bool async, const std::stop_token& stop)
+	bool Open(ID3D11Device1* renderDevice, bool async, const std::stop_token& stop,
+		std::atomic<bool>* interopReady)
 	{
 		const auto directory = std::filesystem::path(NgxRuntime::EditionDir());
 		std::error_code error;
@@ -527,6 +528,10 @@ struct CDlssSR::Session
 				failure = L"Inactive (DLSS SR private D3D11 context unavailable)";
 				return false;
 			}
+			// The driver may serialize optical flow creation with device creation.
+			// Publish only this milestone, never a partially initialized session.
+			if (interopReady && !stop.stop_requested())
+				interopReady->store(true, std::memory_order_release);
 		} else {
 			ngxDevice = device;
 			ngxContext = context.p;
@@ -822,6 +827,7 @@ struct CDlssSR::Session
 	bool BindFlow()
 	{
 		if (flowBound) return true;
+		auto& flow = *flowEngine;
 		ContextStateScope scope(context, state);
 		CDlssOpticalFlow::Options options;
 		if (!flow.IsReady() || flow.Width() != requestedInputWidth || flow.Height() != requestedInputHeight) {
@@ -866,6 +872,7 @@ struct CDlssSR::Session
 		ID3D11ShaderResourceView* cleanSource, const DepthPhase* phase, ID3D11ShaderResourceView* nativeInput, std::unique_lock<std::mutex>& ngxLock)
 	{
 		// Keep one depth encoding across the whole route, even on a cache miss.
+		auto& flow = *flowEngine;
 		const UINT w = input.desc.Width, h = input.desc.Height;
 		const bool usePerspective = depthSource && w >= h && depthSource->HasInverseDepth();
 		if (perspectiveDepth != usePerspective) {
@@ -1041,6 +1048,11 @@ struct CDlssSR::Preparation {
 	bool discard = false;
 	bool speculative = false;
 	bool demanded = false;
+	std::atomic<bool> interopReady{false};
+	// Renderer thread only. Never expose the immediate context to the worker.
+	enum class FlowStep { Load, Open, Configure, Done };
+	FlowStep flowStep = FlowStep::Load;
+	std::unique_ptr<CDlssOpticalFlow> primedFlow;
 	bool Matches(ID3D11Device1* d, UINT w, UINT h, UINT outW, UINT outH) const {
 		return !discard && device.p == d && width == w && height == h &&
 			outputWidth == outW && outputHeight == outH;
@@ -1060,6 +1072,7 @@ CDlssSR::~CDlssSR()
 
 void CDlssSR::DeferPreparationCleanup() noexcept
 {
+	if (m_preparation) m_preparation->primedFlow.reset();
     // UFE-5: a background NGX preparation can be inside a multi-second,
     // non-interruptible driver call. Joining that jthread on the DirectShow
     // graph thread would stall MPC-BE when switching videos or quitting.
@@ -1124,6 +1137,50 @@ void CDlssSR::Prewarm(ID3D11Device1* device, UINT width, UINT height, UINT outpu
 	StartPreparation(nullptr, device, width, height, outputWidth, outputHeight, false, true);
 }
 
+void CDlssSR::PrimePendingFlow(ID3D11Device1* device, UINT width, UINT height, UINT outputWidth, UINT outputHeight)
+{
+	auto* job = m_preparation.get();
+	using Step = Preparation::FlowStep;
+	if (!job || !job->speculative || job->demanded || job->flowStep == Step::Done ||
+		!job->interopReady.load(std::memory_order_acquire) ||
+		!job->Matches(device, width, height, outputWidth, outputHeight)) return;
+	// Each step gets a different original's spare time. An incomplete engine
+	// stays private to the job and can never be used by Evaluate.
+	const auto step = job->flowStep;
+	job->flowStep = Step::Done;
+	const auto start = GetPreciseTick();
+	auto engine = std::move(job->primedFlow);
+	bool ok = false;
+	try {
+		if (step == Step::Load) {
+			engine = std::make_unique<CDlssOpticalFlow>();
+			ok = engine->LoadApi();
+			if (ok) job->flowStep = Step::Open;
+		} else {
+			CComPtr<ID3D11DeviceContext1> context;
+			device->GetImmediateContext1(&context);
+			CComPtr<ID3DDeviceContextState> state;
+			const auto level = device->GetFeatureLevel();
+			if (!context || !engine || FAILED(device->CreateDeviceContextState(0, &level, 1, D3D11_SDK_VERSION,
+				__uuidof(ID3D11Device), nullptr, &state))) return;
+			ContextStateScope scope(context, state);
+			if (step == Step::Open) {
+				ok = engine->OpenDriver(device, context);
+				if (ok) job->flowStep = Step::Configure;
+			} else {
+				ok = engine->ConfigureDriver(device, width, height, {});
+			}
+		}
+		if (ok) job->primedFlow = std::move(engine);
+	} catch (const std::exception&) {
+		return; // Optional preparation must not fail playback.
+	}
+	const auto now = GetPreciseTick();
+	const auto event = step == Step::Load ? "sr_prime_api" : step == Step::Open ? "sr_prime_open" : "sr_prime_flow";
+	mfg::SourceCadenceTrace().Record(event, now, -1, -1, 0, 0, 0, 0, 0, false, 0,
+		ok ? S_OK : S_FALSE, now - start);
+}
+
 void CDlssSR::CancelPrewarm()
 {
 	if (!m_preparation || !m_preparation->speculative || m_preparation->demanded ||
@@ -1176,6 +1233,9 @@ Tex2D_t* CDlssSR::Prepare(ID3D11Device1* device, UINT width, UINT height,
 				width, height, outputWidth, outputHeight, false);
 			return nullptr;
 		}
+		if (matches && prepared && !prepared->sizeFailed && m_preparation->primedFlow &&
+			m_preparation->flowStep == Preparation::FlowStep::Done)
+			prepared->flowEngine = std::move(m_preparation->primedFlow);
 		m_session = std::move(m_preparation->session);
 		m_preparation.reset();
 		if (matches && !m_session) {
@@ -1227,10 +1287,10 @@ Tex2D_t* CDlssSR::Prepare(ID3D11Device1* device, UINT width, UINT height,
 }
 
 bool CDlssSR::OpenSession(Session& session, ID3D11Device1* device, bool background,
-	const std::stop_token& stop)
+	const std::stop_token& stop, std::atomic<bool>* interopReady)
 {
 	const auto start = GetPreciseTick();
-	const bool opened = session.Open(device, background, stop);
+	const bool opened = session.Open(device, background, stop, interopReady);
 	const auto now = GetPreciseTick();
 	mfg::SourceCadenceTrace().Record("sr_open", now, -1, -1, 0, 0, 0, 0, 0, false, 0,
 		opened ? S_OK : E_FAIL, now - start);
@@ -1253,7 +1313,7 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 	// A session from Wait for Extended owns the playback immediate context.
 	// Retire that session on the serialized renderer path.
 	if (retired && !retired->background) retired.reset();
-	if (retired) retired->flow.Release();
+	if (retired) retired->flowEngine->Release();
 	try {
 		// Any previous job was already finished before its result was taken.
 		auto job = std::make_unique<Preparation>();
@@ -1276,7 +1336,7 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
                     vrstartup::Mark(vrstartup::SrWorker);
 					if (previous) session.TakeRuntime(*previous, pending->device, stop);
 					previous.reset();
-					if (!stop.stop_requested() && OpenSession(session, pending->device, true, stop)) {
+					if (!stop.stop_requested() && OpenSession(session, pending->device, true, stop, &pending->interopReady)) {
 						vrstartup::Mark(vrstartup::SrOpened);
                     // An in-flight NGX call cannot be interrupted. However,
                     // do not start another expensive call once cancellation
@@ -1323,7 +1383,7 @@ void CDlssSR::StartPreparation(std::unique_ptr<Session> retired, ID3D11Device1* 
 
 bool CDlssSR::CanPairNativeInput() const
 {
-	return m_session && m_session->nativePair && m_session->inputView && m_session->flow.FrameTarget();
+	return m_session && m_session->nativePair && m_session->inputView && m_session->flowEngine->FrameTarget();
 }
 
 Tex2D_t* CDlssSR::Evaluate(int64_t pts, float frameTimeMs, CDepth* depthSource, bool sourceFrame, ID3D11ShaderResourceView* cleanSource,
@@ -1377,7 +1437,7 @@ void CDlssSR::ResetHistory()
 {
 	if (m_session) {
 		m_session->validOutput = false;
-		m_session->flow.Reset();
+		m_session->flowEngine->Reset();
 		m_session->ResetSceneDetection();
         m_session->depthActive = false;
 	}
@@ -1403,6 +1463,13 @@ bool CDlssSR::Preparing() const
 {
 	return m_preparation && m_preparation->device && !m_preparation->discard &&
 		(!m_preparation->speculative || m_preparation->demanded);
+}
+
+bool CDlssSR::HandoffPending() const
+{
+	// Admission hint only. Prepare retains the device, dimensions and fence checks.
+	return Preparing() && m_preparation->finished.load(std::memory_order_acquire) &&
+		m_preparation->session && !m_preparation->session->sizeFailed;
 }
 
 bool CDlssSR::Active() const

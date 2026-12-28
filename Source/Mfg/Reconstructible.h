@@ -24,8 +24,13 @@ inline bool CanReconstruct(const CadencePreview& preview, const DifferenceSummar
     }
     // Avoid holds, isolated flashes and abrupt motion changes. Do not
     // require a periodic duplicate pattern. C must fit the display budget.
-    return CadencePreview::ResumedMotion(p[2], p[3]) &&
-        (p[4].delta >= CadencePreview::Weak || p[5].delta >= CadencePreview::Weak) &&
+    const bool continuous = CadencePreview::ResumedMotion(p[2], p[3]) &&
+        (p[4].delta >= CadencePreview::Weak || p[5].delta >= CadencePreview::Weak);
+    // For a second weak interval C->D, require another sustained step
+    // after E. This never changes the decoded duplicate classification.
+    const bool interrupted = !continuous && CadencePreview::InterruptedMotion(p[1], p[2], p[3], p[4]) &&
+        CadencePreview::ResumedMotion(p[4], p[5]);
+    return (continuous || interrupted) &&
         RepeatFitsDisplayBudget(previous, current, p[2].pts-current, epoch, hz, limit);
 }
 } // namespace mfg

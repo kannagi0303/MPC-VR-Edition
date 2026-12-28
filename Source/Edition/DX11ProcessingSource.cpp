@@ -31,23 +31,32 @@ const Tex2D_t* CDX11VideoProcessor::SelectEditionProcessingSource(const CRect& s
 {
 	CRect& rSrc = processingSourceRect;
 	const bool srWasActive = m_dlssSR.Active();
+	const bool srPending = allowDlssSR && !srWasActive && m_dlssSR.Preparing();
 	auto* srOutput = allowDlssSR ? TryDlssSR(srcRect, dstRect, second, timestamp, overlayInputHandled, preparedSource) : nullptr;
 	if (allowDlssSR && !srOutput && srWasActive) {
 		m_dlssSR.ResetHistory();
 	}
 	if (allowDlssSR && srWasActive != bool(srOutput) && m_mfgMultiplier && !MfgSourceMeetsDisplayRate()) {
-		if (m_pFilter->WaitForExtendedStartup()) {
+		const bool wait = m_pFilter->WaitForExtendedStartup();
+		if (!wait && srPending && srOutput && !second && !preparedSource &&
+			m_completingSample && m_completedTarget && m_completedTarget->videoOnly &&
+			m_completedTarget->pts == timestamp && m_mfgInputModeKnown &&
+			m_mfgAutoLastPts >= 0 && timestamp > m_mfgAutoLastPts) {
+			// QueueMfg can now check the actual layout and both colour stages.
+			m_completedTarget->srHandoff = true;
+		} else if (wait) {
             // Native MFG may have refused before this ordinary SR/VSR
             // fallback was rendered. Its retired originals must keep their
             // paced owner until the final current picture can be enqueued.
 			if (!m_mfgLegacyFallbackActive || m_completingSample) StopMfg(false);
+			m_mfg.ResetHistory();
 		} else {
 			// Completed originals still belong to the previous visual route.
 			// Keep their deadlines and restart interpolation at this boundary.
 			ResetMfgFrameAnalysis();
 			m_mfgRepeatTiming.ClearEvidence();
+			m_mfg.ResetHistory();
 		}
-		m_mfg.ResetHistory();
 	}
 	if (srOutput) {
 		rSrc.SetRect(0, 0, srOutput->desc.Width, srOutput->desc.Height);

@@ -265,8 +265,26 @@ std::optional<HRESULT> CDX11VideoProcessor::RenderEditionVideo(CComPtr<ID3D11Tex
     const bool portraitSr = postDlssSRCandidate && frameSource.Width() <= 1440 &&
         frameSource.Height() <= 2560 && frameSource.Height() > frameSource.Width();
     const auto primeSr = [&](const CRect& destination) {
-        if (!playFirst || !canQueueMfg || !canEnhance || ticket->Cancelled() ||
-            !CanPrimeSr(frameStartTime)) return;
+		if (!playFirst || !canQueueMfg || !canEnhance || ticket->Cancelled()) return;
+		if (m_srPrimeAttempted) {
+			// A separate original after first Present, while the display still
+			// runs at source cadence. Never wait for a slot or postpone MFG.
+			if (!postUpscaleRequested && m_startupPresented && !m_fastShutdown && !m_resizePending &&
+				m_mfg.HasWarmupJob() && !m_completedPresentFairness.Active() && !m_completedFrames.empty() && m_completedFence &&
+				!m_pFilter->m_Stepping && m_pFilter->m_completedSegmentRate == 1.0) {
+				const auto& head = m_completedFrames.front();
+				const auto done = m_completedFence->GetCompletedValue();
+				const auto lead = REFERENCE_TIME((std::max)(1.5, m_completedDisplayPacing.LeadMs()) * 10'000);
+				CRefTime stream;
+				if (done != UINT64_MAX && head.fence <= done && done <= m_completedFenceValue &&
+					m_completedFenceValue - done <= 4 && SUCCEEDED(m_pFilter->StreamTime(stream)) &&
+					head.due - REFERENCE_TIME(stream) > lead + 270'000 && !ticket->Cancelled())
+					m_dlssSR.PrimePendingFlow(m_pDevice, frameSource.Width(), frameSource.Height(),
+						destination.Width(), destination.Height());
+			}
+			return;
+		}
+		if (!CanPrimeSr(frameStartTime)) return;
         m_srPrimeAttempted = true;
         m_dlssSR.Prewarm(m_pDevice, frameSource.Width(), frameSource.Height(),
             destination.Width(), destination.Height());

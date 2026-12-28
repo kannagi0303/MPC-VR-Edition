@@ -168,7 +168,12 @@ bool CDlssOpticalFlow::Init(ID3D11Device* pDevice, ID3D11DeviceContext* pContext
 		m_status = L"no device or no size";
 		return false;
 	}
-	if (!LoadApi()) {
+	return LoadApi() && OpenDriver(pDevice, pContext) && ConfigureDriver(pDevice, width, height, options);
+}
+
+bool CDlssOpticalFlow::OpenDriver(ID3D11Device* pDevice, ID3D11DeviceContext* pContext)
+{
+	if (!m_api.nvCreateOpticalFlowD3D11 || m_hOF) {
 		return false;
 	}
 
@@ -179,6 +184,12 @@ bool CDlssOpticalFlow::Init(ID3D11Device* pDevice, ID3D11DeviceContext* pContext
 		return false;
 	}
 
+	return true;
+}
+
+bool CDlssOpticalFlow::ConfigureDriver(ID3D11Device* pDevice, UINT width, UINT height, const Options& options)
+{
+	if (!m_hOF) return false;
 	auto caps = [&](NV_OF_CAPS cap) {
 		std::vector<uint32_t> values;
 		uint32_t size = 0;
@@ -231,7 +242,7 @@ bool CDlssOpticalFlow::Init(ID3D11Device* pDevice, ID3D11DeviceContext* pContext
 	init.enableGlobalFlow    = NV_OF_FALSE;
 	init.inputBufferFormat   = NV_OF_BUFFER_FORMAT_GRAYSCALE8;
 
-	status = m_api.nvOFInit(m_hOF, &init);
+	NV_OF_STATUS status = m_api.nvOFInit(m_hOF, &init);
 	bool bidirectional = options.bidirectional;
 	if (status != NV_OF_SUCCESS && bidirectional) {
 		// Older engines have no backward flow: forward alone still works.

@@ -283,6 +283,18 @@ HRESULT CDX11VideoProcessor::ApplyPendingWindowResize(bool settle)
             DLog(L"Deferred DXGI ResizeBuffers failed: {}", HR2Str(hr));
             return hr;
         }
+        // Keep the direct-submit fallback for an imminent head. With enough
+        // slack, let the presenter draw the new smaller buffer before its due
+        // time instead of putting the whole blit on the submit deadline.
+        if (m_completedPresentWaitable && !m_completedFrames.empty() &&
+            finalRect.Width() <= previous.Width() && finalRect.Height() <= previous.Height() &&
+            finalRect.Size() != previous.Size()) {
+            CRefTime now;
+            if (m_bFullScreen || !m_mfgMultiplier || m_mfg.FlowOnly() ||
+                FAILED(m_pFilter->StreamTime(now)) ||
+                m_completedFrames.front().due - REFERENCE_TIME(now) <= 80'000)
+                m_completedBackBuffer.frameFence = m_completedFrames.front().fence;
+        }
     }
     UpdateRenderRect();
     UpdateStatsByWindow();

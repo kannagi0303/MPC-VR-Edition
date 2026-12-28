@@ -81,6 +81,8 @@ struct CDX11VideoProcessor {
         bool active = false;
         bool failed = false;
         bool Active() const { return active; }
+        bool pending = false;
+        bool Preparing() const { return pending; }
         bool Failed() const { return failed; }
         void ResetHistory() { events->push_back(name); }
     } m_dlssSR{&events, "sr-history"}, m_mfg{&events, "mfg-history"};
@@ -124,6 +126,7 @@ struct CDX11VideoProcessor {
     struct CompletedFrame {
         REFERENCE_TIME pts = 0, end = 0, due = 0;
         bool videoOnly = false, projected = false;
+        bool srHandoff = false;
         struct { ID3D11Texture2D* pTexture = nullptr; } image;
         CRect picture{0,0,1280,720};
     };
@@ -308,6 +311,24 @@ int main() {
     std::cout << std::unitbuf;
     try {
         unsigned combinations = 0;
+        for (unsigned mask = 0; mask < 64; ++mask) {
+            CDX11VideoProcessor p;
+            p.m_dlssSR.pending = !(mask & 1);
+            p.srSucceeds = true;
+            p.m_mfgMultiplier = 7;
+            p.filter.m_Sets.bWaitForExtendedStartup = (mask & 2) != 0;
+            p.m_completingSample = p.m_mfgInputModeKnown = true;
+            p.m_completedTarget.emplace();
+            p.m_completedTarget->videoOnly = !(mask & 4);
+            p.m_completedTarget->pts = mask & 8 ? 98 : 100;
+            p.m_mfgAutoLastPts = mask & 16 ? 100 : 80;
+            const CRect src(0,0,640,360), dst(0,0,1920,1080);
+            CRect rect = src;
+            p.SelectEditionProcessingSource(src, dst, (mask & 32) != 0, true, 100, nullptr, nullptr, rect);
+            if (p.m_completedTarget->srHandoff != (mask == 0) ||
+                (p.events.size() == 1) != (mask == 0))
+                throw std::runtime_error("Unexpected SR history handoff");
+        }
         for (unsigned mask = 0; mask < 256; ++mask) {
             for (bool second : {false,true}) {
                 for (bool previousScaling : {false,true}) {

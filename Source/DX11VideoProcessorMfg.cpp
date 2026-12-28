@@ -645,9 +645,21 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         }
     }
     const bool sourceColorFinal = upstreamTone || sourceToneInput != nullptr;
-    const bool colorRouteChanged = m_mfgLastSourceColorFinal.has_value() &&
+    const bool handoff = m_completedTarget && m_completedTarget->srHandoff && m_completedTarget->pts == timestamp;
+    // Keep only an adjacent, same-layout pair. The decoded cut/repeat checks
+    // below remain authoritative even if grading moved ahead of the scaler.
+    const bool bridgeSr = handoff && !routeChanged && !nativeInput && videoOnlyInput && !projected &&
+        MfgFrameAnalysisEligible() && m_mfgLastSourceColorFinal == sourceColorFinal &&
+        inputPeriod > 0 && timestamp > m_mfgAutoLastPts && timestamp - m_mfgAutoLastPts <= inputPeriod * 3 / 2 &&
+        !m_mfgRepeatHold && !m_mfgPendingRepeats.load(std::memory_order_relaxed);
+    if (handoff && !bridgeSr) {
+        ResetMfgFrameAnalysis();
+        m_mfgRepeatTiming.ClearEvidence();
+        m_mfg.ResetHistory();
+    }
+    const bool colorRouteChanged = !bridgeSr && m_mfgLastSourceColorFinal.has_value() &&
         (*m_mfgLastSourceColorFinal != sourceColorFinal || m_mfgLastToneBeforeUpscale != upstreamTone);
-    if(colorRouteChanged) m_mfg.ResetHistory(); // same existing cut-style reset, no bank retirement
+    if(colorRouteChanged && !handoff) m_mfg.ResetHistory(); // same existing cut-style reset, no bank retirement
     const bool checkFrames = MfgFrameAnalysisEligible() && !routeChanged && !colorRouteChanged;
     const auto priorOriginalPts = m_mfgAutoLastPts;
     if (timestamp < priorOriginalPts) m_postSrCuts.clear();
@@ -1066,6 +1078,7 @@ bool CDX11VideoProcessor::QueueMfg(ID3D11Texture2D* image, REFERENCE_TIME timest
         m_completedTarget->sourceColorFinal=true;
         m_completedBatches.push_back({std::move(*m_completedTarget), std::move(phases), videoOnlyInput,
             postVsrInput ? m_mfgPostVsrGeneration : 0, capturedTarget ? batch.serial : 0});
+        if (bridgeSr) m_srHandoffDue = m_completedBatches.back().phases.back().presentationTime;
         m_completedTarget.reset();
         m_completedPresenter.Wake();
         return true;

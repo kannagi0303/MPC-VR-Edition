@@ -99,6 +99,10 @@ public:
 	UINT DriverApiVersion() const { return m_driverVersion; }   // major << 4 | minor
 
 private:
+	// Only SR's renderer-owned speculative engine can be partially opened.
+	friend class CDlssSR;
+	bool OpenDriver(ID3D11Device* device, ID3D11DeviceContext* context);
+	bool ConfigureDriver(ID3D11Device* device, UINT width, UINT height, const Options& options);
 	struct Buffer {
 		CComPtr<ID3D11Texture2D>          pTexture;
 		CComPtr<ID3D11ShaderResourceView> pShaderResource;

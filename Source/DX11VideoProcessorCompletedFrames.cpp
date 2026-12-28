@@ -105,12 +105,26 @@ const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std
     const auto completed = m_completedFence ? m_completedFence->GetCompletedValue() : 0;
     if (m_completedFence) RefreshCompletedMemoryBudget(completed);
     if (m_completedFrames.size() >= 256) return "completed_wait_queue_limit";
-    const auto maxLead = m_extendedStartupPending ? CompletedStartupLead :
+    auto maxLead = m_extendedStartupPending ? CompletedStartupLead :
         CompletedLead - std::clamp<REFERENCE_TIME>(reserved, 0, UNITS / 4);
+    if (m_srHandoffDue) {
+        // Let the first SR picture reach its existing presentation slot before
+        // growing the producer horizon. Cap surplus work, never move a deadline.
+        const auto elapsed = REFERENCE_TIME(stream) - *m_srHandoffDue;
+        if (elapsed >= 2 * (CompletedLead - CompletedStartupLead) || elapsed < -CompletedLead ||
+            m_extendedStartupPending || !m_dlssSR.Active() || CompletedGeometryChanging()) {
+            m_srHandoffDue.reset();
+        } else if (!m_completedFrames.empty()) {
+            const auto ramp = CompletedStartupLead + (std::max)(REFERENCE_TIME(0), elapsed) / 2;
+            maxLead = (std::min)(maxLead, ramp);
+        }
+    }
     if (due + m_rtVideoDelay - REFERENCE_TIME(stream) > maxLead) return "completed_wait_lookahead";
     const bool hasCompletedFrame = !m_completedFrames.empty();
     if (!hasCompletedFrame && m_completedBatches.empty()) return nullptr;
-    const auto margin = CompletedSubmitLead() + 20'000;
+    // During the SR ramp the first draws can occupy most of a refresh.
+    // Let an imminent head go first once; retain the existing fairness override.
+    const auto margin = CompletedSubmitLead() + (m_srHandoffDue ? 70'000 : 20'000);
     bool overlapOriginal = false;
     if (hasCompletedFrame) {
         const auto& front = m_completedFrames.front();
@@ -122,7 +136,20 @@ const char* CDX11VideoProcessor::CompletedAdmissionBlock(REFERENCE_TIME due, std
             completed != UINT64_MAX && front.fence > completed && !front.mfg &&
             front.phase == mfg::MaxGenerated && !front.presentRetried && due > front.pts &&
             PlainOriginalPlayback();
-        if (remaining < margin && !overlapOriginal) {
+        // The bridge deadline is published only after the first SR batch.
+        // Give a ready windowed MFG head its usual turn before that batch too.
+        const bool bindingSr = !m_srHandoffDue && !m_bFullScreen && !m_bExclusiveScreen &&
+            m_mfgMultiplier && m_mfgInputModeKnown && !m_dlssSR.Active() &&
+            m_dlssSR.HandoffPending() && !m_pFilter->WaitForExtendedStartup();
+        const auto headMargin = margin + (bindingSr ? 80'000 : 0);
+        // After yielding one present, let the presenter pre-draw the next
+        // ready head before SR fills the GPU queue. Never wait past the normal
+        // submit margin or acquire a presentation permit on the producer.
+        if (bindingSr && deferredFrameFence && *deferredFrameFence != front.fence &&
+            completed != UINT64_MAX && front.fence <= completed && remaining > margin &&
+            remaining <= CompletedBackBufferLead(front, margin))
+            return "completed_wait_present_deadline";
+        if (remaining < headMargin && !overlapOriginal) {
             // Give one queue head priority per input sample. After it leaves,
             // allow work in the submit margin while the next head's PTS is still ahead.
             if (!deferredFrameFence) deferredFrameFence = front.fence;
@@ -226,6 +253,8 @@ const char* CDX11VideoProcessor::CompletedOverlapBlock(REFERENCE_TIME stream, RE
     }
     const bool beforeMfgSecondBatch = m_completedBatches.size() == 1 &&
         UpscaleAt(UpscaleSlot::BeforeMfg) && m_mfg.AsyncProducer();
+    if (beforeMfgSecondBatch && m_srHandoffDue && m_completedBatches.front().target.srHandoff)
+        return "completed_wait_batch";
     const size_t reservedBanks = beforeMfgSecondBatch ? 0 : 1;
     if (m_completedBatches.size() + reservedBanks >= m_mfg.BankCount()) return "completed_wait_mfg_slots";
     const auto& phases = m_completedBatches.front().phases;
@@ -1286,6 +1315,7 @@ void CDX11VideoProcessor::ClearCompletedFrames(bool release)
     ResetSvdLutTemporalQueue();
     ResetAdaptiveTone();
     m_completedFrames.clear();
+    m_srHandoffDue.reset();
     m_completedFree.clear();
     m_completedLast.reset();
     m_completedBatches.clear();

@@ -2,6 +2,7 @@
 #pragma once
 #include "RepeatFrameTiming.h"
 #include <cstddef>
+#include <span>
 
 namespace mfg {
 // Sparse luma evidence alone must never discard an original.
@@ -67,18 +68,39 @@ public:
         const double low = (std::min)(c.delta, d.delta);
         return low >= Weak && (std::max)(c.delta, d.delta) <= 2 * low;
     }
+    // B and D barely change. Require both intervening steps to move
+    // comparable parts of the image, not just have similar global means.
+    static bool InterruptedMotion(const Sample& b, const Sample& c, const Sample& d, const Sample& e) {
+        if (!TinyChange(b) || !TinyChange(d) || b.delta > .05 || b.peak > 4 ||
+            c.delta < 1. || e.delta < 1. || !ResumedMotion(c, e)) return false;
+        const double low = (std::min)(c.delta, e.delta);
+        if ((std::max)(c.delta, e.delta) > 1.5 * low) return false;
+        double shared = 0.;
+        for (size_t i = 0; i < b.cells.size(); ++i) {
+            if (b.cells[i] > .25) return false;
+            shared += (std::min)(c.cells[i], e.cells[i]);
+        }
+        return shared >= .5 * low * c.cells.size();
+    }
     // Right aligned A B C D E. F is optional, but never waive the full
     // A..F guard for a potential replacement of B.
     bool NeedsFourth() const {
         if (samples_[1].pts < 0 || samples_[0].pts >= 0) return false;
         const auto& a = samples_;
         if (TinyChange(a[2]) && ResumedMotion(a[3], a[4])) return true;
+        if (InterruptedMotion(a[2], a[3], a[4], a[5])) return true;
         // A three-span forecast needs two future motion samples. Consecutive
         // weak changes already veto planning regardless of F.
         return a[2].delta >= Weak && a[3].delta < Weak &&
                a[4].delta >= Weak && a[5].delta < Weak;
     }
     const auto& Samples() const { return samples_; }
+    // F is extra evidence for reconstruction only. If B is retained,
+    // forecast over the same A..E as before, with indices into Samples().
+    std::span<const Sample> PlanningSamples() const {
+        const bool confirmation = samples_[0].pts >= 0 && TinyChange(samples_[1]) && TinyChange(samples_[3]);
+        return {samples_.data(), samples_.size() - size_t(confirmation)};
+    }
     void Clear() { samples_.fill(Sample{}); }
     void Append(int64_t pts, Original& current, const Original* previous) {
         if (!previous || pts <= samples_.back().pts) {
@@ -108,7 +130,7 @@ class PreviewTiming : public RepeatFrameTiming {
     static int64_t MotionSlot(const CadencePreview& preview, size_t i, int64_t current, int64_t anchor,
         int64_t epoch, double refresh, int64_t period, unsigned repeats, unsigned limit,
         double decodedMean) {
-        const auto& a = preview.samples_;
+        const auto a = preview.PlanningSamples();
         const auto slot = [&](size_t j) { return std::llround(double(a[j].pts - epoch) / refresh); };
         const auto raw = std::llround(double(current - epoch) / refresh);
         const auto first = raw - anchor;
@@ -184,7 +206,7 @@ public:
         }
         if (!eligible || !same || anchor < 0 || epoch < 0 || limit < 2 ||
             current <= previous || previous < epoch || !(hz >= 24 && hz <= 1000)) return timing;
-        const auto& a = preview.samples_;
+        const auto a = preview.PlanningSamples();
         size_t i = 0;
         while (i < a.size() && a[i].pts != current) ++i;
         const double refresh = 1e7 / hz;

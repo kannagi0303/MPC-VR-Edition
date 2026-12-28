@@ -250,6 +250,7 @@
         bool mfg = false;
         bool videoOnly = false;
         bool projected = false;
+        bool srHandoff = false; // Only the original that consumed a pending Play first job.
         bool presentRetried = false;
         bool provisional = false;
         REFERENCE_TIME retainedPts = -1;
@@ -270,6 +271,7 @@
     };
     static constexpr REFERENCE_TIME CompletedLead = 2 * UNITS;
     static constexpr REFERENCE_TIME CompletedStartupLead = UNITS / 4;
+    std::optional<REFERENCE_TIME> m_srHandoffDue;
     framegen::PresentationThread m_completedPresenter;
     bool m_fastShutdown = false;
     mfg::LiveFlowGroups m_completedGroups;
