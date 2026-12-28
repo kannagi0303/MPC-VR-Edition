@@ -4,6 +4,8 @@
 #include "Utils/Util.h"
 #include "FlowPackBytecode.h"
 #include "FlowOcclusionBytecode.h"
+#include "FlowOcclusionStoreBytecode.h"
+#include "FlowOcclusionReuseBytecode.h"
 #include "FlowInterpolateBytecode.h"
 
 namespace mfg {
@@ -14,18 +16,20 @@ struct Constants {
 };
 
 void Run(ID3D11DeviceContext* ctx, ID3D11ComputeShader* shader, ID3D11Buffer* params,
-         const std::array<ID3D11ShaderResourceView*,7>& views, FlowTexture& out)
+         const std::array<ID3D11ShaderResourceView*,7>& views, FlowTexture& out,
+         ID3D11UnorderedAccessView* edges = nullptr)
 {
-    auto* target = out.write.Get();
+    ID3D11UnorderedAccessView* targets[]{out.write.Get(), edges};
+    const UINT count = edges ? 2u : 1u;
     ctx->CSSetShader(shader,nullptr,0);
     ctx->CSSetConstantBuffers(0,1,&params);
     ctx->CSSetShaderResources(0,UINT(views.size()),views.data());
-    ctx->CSSetUnorderedAccessViews(0,1,&target,nullptr);
+    ctx->CSSetUnorderedAccessViews(0,count,targets,nullptr);
     ctx->Dispatch((out.width+7)/8,(out.height+7)/8,1);
     std::array<ID3D11ShaderResourceView*,7> empty{};
-    target = nullptr;
+    targets[0] = targets[1] = nullptr;
     params = nullptr;
-    ctx->CSSetUnorderedAccessViews(0,1,&target,nullptr);
+    ctx->CSSetUnorderedAccessViews(0,count,targets,nullptr);
     ctx->CSSetShaderResources(0,UINT(empty.size()),empty.data());
     ctx->CSSetConstantBuffers(0,1,&params);
     ctx->CSSetShader(nullptr,nullptr,0);
@@ -64,6 +68,23 @@ bool FlowInterpolation::Initialize(ID3D11Device* d, UINT cols, UINT rows)
         occlusion_.Ensure(d,2*cols,rows,DXGI_FORMAT_R32_UINT);
 }
 
+bool FlowInterpolation::PrepareEdges(ID3D11Device* d)
+{
+    // Optional, once per fixed-size session. Publish only a complete set.
+    if (edgesTried_) return edges_.read.Get() != nullptr;
+    edgesTried_ = true;
+    Ptr<ID3D11ComputeShader> store, reuse;
+    if (FAILED(d->CreateComputeShader(FlowOcclusionStoreCS,sizeof(FlowOcclusionStoreCS),nullptr,&store)) ||
+        FAILED(d->CreateComputeShader(FlowOcclusionReuseCS,sizeof(FlowOcclusionReuseCS),nullptr,&reuse)) ||
+        !edges_.Ensure(d,occlusion_.width,occlusion_.height,DXGI_FORMAT_R32_UINT)) {
+        DLog(L"Flow edge reuse unavailable. Computing occlusion per phase.");
+        return false;
+    }
+    store_ = std::move(store);
+    reuse_ = std::move(reuse);
+    return true;
+}
+
 bool FlowInterpolation::Capture(ID3D11Device* d, ID3D11DeviceContext* ctx, FlowField& bank, RECT picture,
     ID3D11ShaderResourceView* ba, ID3D11ShaderResourceView* ab, ID3D11ShaderResourceView* active, UINT w, UINT h)
 {
@@ -90,7 +111,17 @@ void FlowInterpolation::Interpolate(ID3D11DeviceContext* ctx, const FlowInput& i
     ctx->UpdateSubresource(params_.Get(),0,nullptr,&data,0,0);
     const UINT clear[4]{};
     ctx->ClearUnorderedAccessViewUint(occlusion_.write.Get(),clear);
-    Run(ctx,mask_.Get(),params_.Get(),{field,nullptr,nullptr,nullptr,nullptr,nullptr,input.active},occlusion_);
+    auto* shader = mask_.Get();
+    ID3D11ShaderResourceView* cached = nullptr;
+    ID3D11UnorderedAccessView* save = nullptr;
+    if (input.maskPass == FlowMaskPass::Store) {
+        shader = store_.Get();
+        save = edges_.write.Get();
+    } else if (input.maskPass == FlowMaskPass::Reuse) {
+        shader = reuse_.Get();
+        cached = edges_.read.Get();
+    }
+    Run(ctx,shader,params_.Get(),{field,cached,nullptr,nullptr,nullptr,nullptr,input.active},occlusion_,save);
     Run(ctx,warp_.Get(),params_.Get(),{field,history,future,occlusion_.read.Get(),
         input.previous,input.current,input.active},target);
 }

@@ -512,6 +512,7 @@ void DecodedFrameDifference::Dispatch(ID3D11DeviceContext1* context, const Pictu
 void DecodedFrameDifference::ClearPreview()
 {
     epoch_ = 0;
+    queuedSuccessor_ = 0;
     for (auto& p : staging_) p.ticket = 0;
     for (auto& slot : previews_) slot.ticket = 0;
     previous_.ticket = current_.ticket = 0;
@@ -813,7 +814,22 @@ DifferenceTiles DecodedFrameDifference::BorrowTiles(int64_t previous, int64_t cu
     if (!tilesAvailable_ || !gpuAnchor_ || previous_.pts != previous || current_.pts != current ||
         !ContinuousSample(previous, current) || !EqualRect(&previous_.visible, &current_.visible))
         return {};
-    return {active_.read.Get(), current_.visible, previous, current};
+    DifferenceTiles tiles{active_.read.Get(), current_.visible, previous, current};
+    // A->B must be an adopted adjacent pair. Borrow B->C only from the same
+    // preview sequence. Stage already issued the writes on this immediate context.
+    const auto ticket = current_.ticket;
+    if (previewSpan_ != 1 || !epoch_ || !ticket || ticket >= ticket_ ||
+        previous_.ticket + 1 != ticket || queuedSuccessor_ != ticket + 1) return tiles;
+    const auto& next = previews_[(ticket + 1) % previews_.size()];
+    if (next.ticket == ticket + 1 && next.adjacent.anchor == ticket &&
+        next.adjacent.previous == current && ContinuousSample(current, next.pts) &&
+        EqualRect(&next.visible, &current_.visible)) {
+        // Reject large cadence changes and gaps rather than guessing at persistence.
+        const auto ab = current - previous, bc = next.pts - current;
+        if (2 * bc <= 3 * ab && 2 * ab <= 3 * bc)
+            tiles.nextView = next.adjacent.read.Get();
+    }
+    return tiles;
 }
 
 } // namespace mfg

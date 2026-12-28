@@ -28,6 +28,8 @@ struct DifferenceTiles {
     ID3D11ShaderResourceView* view = nullptr;
     RECT visible{};
     int64_t previous = -1, current = -1;
+    // Optional adjacent current->next comparison. Same borrow lifetime as view.
+    ID3D11ShaderResourceView* nextView = nullptr;
 };
 
 // Compares the decoded planes before any temporal upscaling. The GPU reads
@@ -85,7 +87,7 @@ private:
     // to Submit. Allow four future frames plus one staged before queue admission.
     std::array<Picture, 6> staging_{};
     std::array<Preview, PreviewCount> previews_{};
-    uint64_t ticket_ = 0, epoch_ = 0;
+    uint64_t ticket_ = 0, epoch_ = 0, queuedSuccessor_ = 0;
     bool nonBlocking_ = false;
     unsigned previewSpan_ = 0;
     UINT width_ = 0, height_ = 0;
@@ -111,6 +113,7 @@ private:
 
 public:
     unsigned PreviewSpan() const { return previewSpan_; }
+    void SetQueuedSuccessor(uint64_t ticket) { queuedSuccessor_ = ticket; }
     void ClearPreview();
     uint64_t Stage(ID3D11Device1* device, ID3D11DeviceContext1* context, ID3D11Texture2D* source,
                    UINT slice, const RECT& visible, int64_t pts, uint64_t epoch, CadenceReadback* sketch = nullptr);

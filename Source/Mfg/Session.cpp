@@ -491,10 +491,13 @@ struct Session::Impl {
         };
         const bool extra = future && flowHistorySerial && flowHistorySerial + 1 == bank.serial &&
             flowHistory.mapping == bank.flowField.mapping && matches(flowHistory.duration) && matches(future->duration);
+        const bool shareEdges = bank.generatedCount > 1 && interpolator.PrepareEdges(device11.Get());
         for (unsigned i = 0; i < bank.generatedCount; ++i) {
+            const auto pass = !shareEdges ? FlowMaskPass::Direct :
+                (i == 0 ? FlowMaskPass::Store : FlowMaskPass::Reuse);
             const FlowInput input{&bank.flowField, bank.flowPrevious->view.Get(),
                 bank.original->view.Get(), bank.activePicture.view.Get(),
-                bank.Phase(i)};
+                bank.Phase(i), pass};
             interpolator.Interpolate(context.Get(),input,bank.generated[i].interpolated,
                                      extra ? flowHistory.vectors.read.Get() : nullptr,
                                      extra ? future->vectors.read.Get() : nullptr);

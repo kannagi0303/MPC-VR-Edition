@@ -56,6 +56,7 @@ void CDX11VideoProcessor::StageCadenceSample(IMediaSample* sample, REFERENCE_TIM
 void CDX11VideoProcessor::PrepareCadencePreview(IMediaSample* sample, REFERENCE_TIME pts, uint64_t epoch)
 {
     m_cadencePreview.Clear();
+    m_mfgDecodedDifference.SetQueuedSuccessor(0);
     if (!sample || !epoch || epoch != m_cadenceEpoch || !EqualRect(&m_cadenceRect, &m_srcRect) ||
         !m_pFilter->m_depthLookahead ||
         !m_pDeviceContext || !MfgFrameAnalysisEligible() || CanProjectJvr()) return;
@@ -66,6 +67,12 @@ void CDX11VideoProcessor::PrepareCadencePreview(IMediaSample* sample, REFERENCE_
     // Even with fewer than two future pictures, this exact pair may be ready.
     if (m_completedTarget) m_completedTarget->differenceTicket = m_cadenceSamples[pos].differenceTicket;
     const auto future = m_pFilter->m_depthLookahead->FutureOriginals(epoch, pts);
+    // Stage precedes queue admission. Only trust the immediate successor from
+    // this delivery, independent of whether its CPU sketch is ready.
+    const auto& successor = m_cadenceSamples[(pos + 1) % size];
+    if (future[0] && successor.pts > pts &&
+        successor.identity == reinterpret_cast<uintptr_t>(future[0].p))
+        m_mfgDecodedDifference.SetQueuedSuccessor(successor.differenceTicket);
     if (!future[1]) return;
     const mfg::CadencePreview::Original* previous = nullptr;
     auto append = [&](size_t index, REFERENCE_TIME expected, IMediaSample* source) {

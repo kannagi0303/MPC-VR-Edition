@@ -84,8 +84,12 @@ void main(int2 p : SV_DispatchThreadID)
     float3 aa=c, cc=a;
     [branch] if (useExtra && m+n>0) {
         int4 e = project(p,b,f,true,rect);
-        aa = clamp(samplePel(B,e.xy,rect),min(a,c),max(a,c));
-        cc = clamp(samplePel(A,e.zw,rect),min(a,c),max(a,c));
+        // Compare clamped half-pixel positions on the same original. At a
+        // matching position the existing sample is already a clamp endpoint.
+        [branch] if (m > 0 && any(e.xy != pos.xy))
+            aa = clamp(samplePel(B,e.xy,rect),min(a,c),max(a,c));
+        [branch] if (n > 0 && any(e.zw != pos.zw))
+            cc = clamp(samplePel(A,e.zw,rect),min(a,c),max(a,c));
     }
     float3 color = lerp(lerp(a,aa,m),lerp(c,cc,n),time256/256.0);
     candidate[p] = float4(color,1);

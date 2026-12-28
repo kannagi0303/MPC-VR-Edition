@@ -58,7 +58,7 @@ ID3D11ShaderResourceView* MotionCorrection::Filter(ID3D11Device* device, ID3D11D
 
     const std::array<LONG,8> values{picture.left, picture.top, picture.right, picture.bottom,
         geometry.crop.right - geometry.crop.left, geometry.crop.bottom - geometry.crop.top,
-        int(flow.GridSize()), 0}; // Pad the constant buffer to 16-byte alignment.
+        int(flow.GridSize()), tiles->nextView ? 1L : 0L};
     if (values != uploaded_) {
         context->UpdateSubresource(params_.Get(), 0, nullptr, values.data(), 0, 0);
         uploaded_ = values;
@@ -69,20 +69,20 @@ ID3D11ShaderResourceView* MotionCorrection::Filter(ID3D11Device* device, ID3D11D
     // A vector is anchored in its own source image. Do not negate it.
     ID3D11ShaderResourceView* inputs[]{raw, tiles->view, active,
         reverse ? flow.PreviousFrame() : flow.CurrentFrame(),
-        reverse ? flow.CurrentFrame() : flow.PreviousFrame()};
+        reverse ? flow.CurrentFrame() : flow.PreviousFrame(), tiles->nextView};
     context->CSSetShader(shader_.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, &cb);
     context->CSSetSamplers(0, 1, &sampler);
-    context->CSSetShaderResources(0, 5, inputs);
+    context->CSSetShaderResources(0, ARRAYSIZE(inputs), inputs);
     context->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
     context->Dispatch((flow.OutputWidth()+7)/8, (flow.OutputHeight()+7)/8, 1);
 
-    ID3D11ShaderResourceView* empty[5]{};
+    ID3D11ShaderResourceView* empty[ARRAYSIZE(inputs)]{};
     target = nullptr;
     cb = nullptr;
     sampler = nullptr;
     context->CSSetUnorderedAccessViews(0, 1, &target, nullptr);
-    context->CSSetShaderResources(0, 5, empty);
+    context->CSSetShaderResources(0, ARRAYSIZE(empty), empty);
     context->CSSetSamplers(0, 1, &sampler);
     context->CSSetConstantBuffers(0, 1, &cb);
     context->CSSetShader(nullptr, nullptr, 0);

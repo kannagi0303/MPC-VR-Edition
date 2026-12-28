@@ -38,6 +38,22 @@
       <VariableName>FlowOcclusionCS</VariableName>
       <ObjectFileOutput>$(IntDir)FlowOcclusion.cso</ObjectFileOutput>
     </FxCompile>
+    <FxCompile Include="Mfg\FlowOcclusionStore.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)FlowOcclusionStoreBytecode.h</HeaderFileOutput>
+      <VariableName>FlowOcclusionStoreCS</VariableName>
+      <ObjectFileOutput>$(IntDir)FlowOcclusionStore.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\FlowOcclusionReuse.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)FlowOcclusionReuseBytecode.h</HeaderFileOutput>
+      <VariableName>FlowOcclusionReuseCS</VariableName>
+      <ObjectFileOutput>$(IntDir)FlowOcclusionReuse.cso</ObjectFileOutput>
+    </FxCompile>
     <FxCompile Include="Mfg\FlowInterpolate.hlsl">
       <ShaderType>Compute</ShaderType>
       <ShaderModel>5.0</ShaderModel>
