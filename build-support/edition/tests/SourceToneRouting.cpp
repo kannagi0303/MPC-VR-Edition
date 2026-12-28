@@ -26,9 +26,21 @@ struct Tex2D_t {Ptr pTexture; bool pShaderResource=true;struct Desc{int Format=8
 namespace svdlut {struct ModelWorker {enum class State{Ready,Loading};State state=State::Ready;State GetState()const{return state;}};}
 struct CDX11VideoProcessor {
  struct Cancel{bool cancelled=false;Cancel* Capture(){return this;}bool Cancelled(){return cancelled;}};
- struct Filter{bool m_bFlushing=false;std::atomic_bool m_videoEnhancement{false},m_memoryColor{false},m_skinTone{false};std::atomic_int m_adaptiveTone{100};Cancel m_playbackCancel;}filter;Filter* m_pFilter=&filter;
- std::optional<int> m_completedTarget{1};
- bool m_completingSample=true,m_fastShutdown=false,tone=true,hdr=false,m_bVPUseRTXVideoHDR=false,m_pPSHalfOUtoInterlace=false,m_bInterlaced=false;
+ enum {State_Paused,State_Running};
+ struct Filter{
+  bool m_bFlushing=false;std::atomic_bool m_videoEnhancement{false},m_memoryColor{false},m_skinTone{false};std::atomic_int m_adaptiveTone{100};Cancel m_playbackCancel;
+  int m_filterState=State_Running;
+  bool WaitForExtendedStartup()const{return false;}
+ }filter;Filter* m_pFilter=&filter;
+ struct Target{bool projected=false;};
+ std::optional<Target> m_completedTarget{Target{}};
+ // Direct source grading after startup. The eligibility matrix overrides completion explicitly.
+ bool m_completingSample=false,m_fastShutdown=false,tone=true,hdr=false,m_bVPUseRTXVideoHDR=false,m_pPSHalfOUtoInterlace=false,m_bInterlaced=false;
+ bool m_startupPresented=true,m_startupHasPicture=true,m_depth3DPreview=false;
+ struct {REFERENCE_TIME waitOriginal=INVALID_TIME;bool staging=false;} m_sceneAnalysis;
+ void PrepareWaitColor(const Tex2D_t&,const CRect&,REFERENCE_TIME){}
+ void StageSceneOriginal(const Tex2D_t&,const CRect&,REFERENCE_TIME){}
+ bool DepthOverlayEnabled()const{return false;}
  int m_currentSwapChainColorSpace=0;
  bool OptionalColorSupported()const{return tone;}bool SourceIsHDR()const{return hdr;}bool PerceptualEnabled()const{return filter.m_videoEnhancement||filter.m_memoryColor||filter.m_skinTone;}
  struct A {edition::adaptive_tone::Shot shot; bool sourceComposition=false,allowDraw=false,applied=false;Tex2D_t sourceOutput;}m_adaptiveTone;
@@ -40,7 +52,7 @@ struct CDX11VideoProcessor {
  bool project=false,depthEligible=true,srDepth=false,mfgDepth=false;bool CanProjectJvr(){return project;}bool MfgDepthSourceEligible(){return depthEligible;}bool UsesDepthSr(){return srDepth;}bool UsesDepthMfg(){return mfgDepth;}
  int m_pDevice=0;struct Context{int unbind=0,srv=0;void OMSetRenderTargets(int,void*,void*){++unbind;}void PSSetShaderResources(int,int,ID3D11ShaderResourceView** p){assert(!*p);++srv;}}context;Context* m_pDeviceContext=&context;
  struct Depth{int updates=0,polls=0;bool match=true;void Update(int,Context*,bool,CRect,Size,REFERENCE_TIME){++updates;}void PollCompleted(){++polls;}bool MatchesColorSource(int,int){return match;}}m_depth;
- struct B{bool active=true,failed=false,attempted=false;REFERENCE_TIME activationPts=INVALID_TIME;svdlut::ModelWorker model;}m_svdLutRawTest;
+ struct B{bool active=true,failed=false,attempted=false;REFERENCE_TIME activationPts=INVALID_TIME,heldPts=INVALID_TIME;bool heldView=false;svdlut::ModelWorker model;}m_svdLutRawTest;
  int polls=0,observes=0,confirms=0,draws=0,result=S_OK,lutResult=S_OK,perceptualResult=S_OK,luts=0,perceptuals=0,starts=0,analyses=0,resourceResult=S_OK;bool mayStart=true,depthForGrade=false;const Tex2D_t* analyzed=nullptr;
  void ConfirmEarlyAdaptiveTone(const Tex2D_t&,const CRect&,REFERENCE_TIME){++confirms;}
  void PollAdaptiveTone(REFERENCE_TIME){++polls;assert(m_adaptiveTone.sourceComposition);}

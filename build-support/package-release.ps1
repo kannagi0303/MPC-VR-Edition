@@ -29,6 +29,7 @@ if ((Get-DepthSha256Hex $depthLicense) -ne '343C50837F76E2536440B8FD0FAF5038CF75
 function Get-NvidiaRuntime {
     param(
         [string]$FileName,
+        [string]$Subdir,
         [string]$Version,
         [string]$Revision,
         [string]$ExpectedHash
@@ -37,6 +38,7 @@ function Get-NvidiaRuntime {
     $cacheFolder = Join-Path $root 'vendor\nvidia\runtime'
     $cacheFile = Join-Path $cacheFolder $FileName
     foreach ($candidate in @($cacheFile,
+                             (Join-Path $root ("dist\edition\$Subdir\$FileName")),
                              (Join-Path $root ('dist\edition\' + $FileName)), (Join-Path $compiled ('edition\' + $FileName)),
                              (Join-Path $compiled ('dlss\' + $FileName)))) {
         if (Test-Path -LiteralPath $candidate -PathType Leaf) {
@@ -76,9 +78,9 @@ function Get-NvidiaRuntime {
 
 # MFG requires precisely the binary reviewed by Source/Mfg/Runtime.cpp.
 $runtimes = @(
-    @{ FileName = 'nvngx_dlssg.dll'; Version = '310.9.16'; Revision = '9981c6350dc58c0ce21f024fd65e31e851c31689'
+    @{ FileName = 'nvngx_dlssg.dll'; Subdir = 'mfg'; Version = '310.9.16'; Revision = '9981c6350dc58c0ce21f024fd65e31e851c31689'
        ExpectedHash = '8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7' },
-    @{ FileName = 'nvngx_dlss.dll'; Version = '310.9.16'; Revision = '9981c6350dc58c0ce21f024fd65e31e851c31689'
+    @{ FileName = 'nvngx_dlss.dll'; Subdir = 'sr'; Version = '310.9.16'; Revision = '9981c6350dc58c0ce21f024fd65e31e851c31689'
        ExpectedHash = 'D00B5B0AB29C3CA101B70C3A5ECB3A01B7EF33766A3383A28A18623083E6123E' }
 )
 foreach ($runtime in $runtimes) {
@@ -100,6 +102,8 @@ $managed = @(
     'MPCVRMFG64.ax','Install_MPCVR_64.cmd','Uninstall_MPCVR_64.cmd','README.md','LICENSE.md',
     'RESEARCH-ONLY.txt','LICENSE-Apple-DepthPro2.txt','edition\mpcvrmfg_nvngx.dll','edition\nvngx_dlssg.dll',
     'edition\nvngx_dlss.dll','edition\DirectML.dll','edition\svdlut-fivek-srgb.dmlgraph',
+    # Keep the former flat names above managed so upgrades do not copy them back.
+    'edition\mfg\mpcvrmfg_nvngx.dll','edition\mfg\nvngx_dlssg.dll','edition\sr\nvngx_dlss.dll',
     'edition\depth-model.ini','edition\zipdepth-convert.exe',
     "edition\$depthGraphName","edition\$depthWeightName",
     "edition\DepthModels\$depthGraphName","edition\DepthModels\$depthWeightName",
@@ -156,12 +160,15 @@ try {
         }
     }
     Copy-Item -LiteralPath $ax,$install,$uninstall64 -Destination $stage
-    Copy-Item -LiteralPath $shim,(Join-Path $directml 'DirectML.dll') -Destination $edition
+    Copy-Item -LiteralPath (Join-Path $directml 'DirectML.dll') -Destination $edition
     foreach ($runtime in $runtimes) {
-        $target = Join-Path $edition $runtime.FileName
+        $folder = Join-Path $edition $runtime.Subdir
+        $null = New-Item -ItemType Directory -Path $folder -Force
+        $target = Join-Path $folder $runtime.FileName
         Copy-Item -LiteralPath $runtime.Source -Destination $target
         if ((Get-DepthSha256Hex $target) -ne $runtime.ExpectedHash) { throw "Staged NVIDIA hash mismatch: $($runtime.FileName)" }
     }
+    Copy-Item -LiteralPath $shim -Destination (Join-Path $edition 'mfg')
     Copy-Item -LiteralPath (Join-Path $PreparedDepth $depthGraphName),(Join-Path $PreparedDepth $depthWeightName) -Destination $edition
     foreach ($existingModel in $existingModels) {
         if ((Get-DepthSha256Hex $existingModel.FullName) -ne

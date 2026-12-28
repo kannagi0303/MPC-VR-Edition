@@ -246,8 +246,11 @@ private:
 	int m_iVPSuperRes = SUPERRES_Disable;
     int m_dlssSRSourceLimit = DLSSSR_SOURCE_Disable;
 	bool m_dlssSRDlaa = false;
+	mpcvr::exit_timing::MemberBoundary m_afterSR{nullptr, "member.sr.done"};
 	CDlssSR m_dlssSR;
+	mpcvr::exit_timing::MemberBoundary m_afterDepth{nullptr, "member.depth.done"};
 	CDepth m_depth;
+	mpcvr::exit_timing::MemberBoundary m_beforeDepth{nullptr, "member.depth.begin"};
 	CComPtr<CMemAllocator> m_lookaheadAllocator;
 	const wchar_t* m_dlssSRInputStatus = nullptr;
 	bool m_dlssSRAfterMfg = false;

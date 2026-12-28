@@ -40,7 +40,9 @@
     RECT m_cadenceRect{};
     void StageCadenceSample(IMediaSample* sample, REFERENCE_TIME pts, uint64_t epoch);
     void PrepareCadencePreview(IMediaSample* sample, REFERENCE_TIME pts, uint64_t epoch);
+    mpcvr::exit_timing::MemberBoundary m_afterMfg{nullptr, "member.mfg.done"};
 	mfg::Session m_mfg;
+    mpcvr::exit_timing::MemberBoundary m_beforeMfg{nullptr, "member.mfg.begin"};
 	bool m_startupHasPicture = false;
 	// RendererLock. Queueing a picture is not evidence of a successful Present.
 	bool m_startupPresented = false;

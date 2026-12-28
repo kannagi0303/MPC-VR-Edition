@@ -22,6 +22,7 @@
 
 #include <optional>
 #include "Edition/PlaybackCancellation.h"
+#include "Edition/SwitchTrace.h"
 
 #include <mfidl.h>
 #include <dxva2api.h>
@@ -102,6 +103,8 @@ private:
 	friend class CVideoProcessor;
 	friend class CDX9VideoProcessor;
 	friend class CDX11VideoProcessor;
+	friend HWND DetachRendererWindow(HWND, CMpcVideoRenderer*, bool);
+	mpcvr::exit_timing::Recorder m_switchTrace;
 
 	// Options
 	static void ReadSettings(CRegKey& key, Settings_t& sets);

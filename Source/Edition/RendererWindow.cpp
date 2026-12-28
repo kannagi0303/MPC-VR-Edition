@@ -80,7 +80,11 @@ HWND DetachRendererWindow(HWND hwnd, CMpcVideoRenderer* owner, bool drain)
 			!SetWindowLongPtrW(hwnd, 0, 0))) hwnd = nullptr;
 	// Only final destruction drains callbacks, outside RendererLock. No wait
 	// for the window thread to dispatch a message when it is idle or blocked.
-	if (drain) callbacksIdle.wait(lock, [] { return !activeCallbacks; });
+	if (drain) {
+		owner->m_switchTrace.Mark("window.drain", activeCallbacks);
+		callbacksIdle.wait(lock, [] { return !activeCallbacks; });
+		owner->m_switchTrace.Mark("window.drained");
+	}
 	return hwnd;
 }
 

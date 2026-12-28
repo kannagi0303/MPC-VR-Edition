@@ -32,9 +32,13 @@ HRESULT CDX11VideoProcessor::PresentEditionFrame(bool scheduled)
     const bool flip = m_UsedSwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD ||
                       m_UsedSwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
     const auto submit = [&](UINT flags) {
+        const bool first = m_pFilter->m_switchTrace.BeginPresent();
+        if (first) m_pFilter->m_switchTrace.Mark("present.first.try", scheduled, flags);
         g_bPresent = true;
         const HRESULT hr = m_pDXGISwapChain1->Present(1, flags);
         g_bPresent = false;
+        m_pFilter->m_switchTrace.EndPresent();
+        if (first) m_pFilter->m_switchTrace.Mark("present.first.return", hr);
         return hr;
     };
     // The queue owns scheduled retries. Never introduce a second clock there.

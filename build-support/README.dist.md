@@ -85,9 +85,9 @@ For supported progressive SDR full side-by-side fisheye video, enable **Fisheye 
 | --- | --- |
 | `MPCVRMFG64.ax` | DirectShow video renderer |
 | `Install_MPCVR_64.cmd` and `Uninstall_MPCVR_64.cmd` | Register or unregister the renderer |
-| `edition/nvngx_dlss.dll` | NVIDIA runtime for DLSS SR and DLAA |
-| `edition/nvngx_dlssg.dll` | NVIDIA runtime for DLSS MFG |
-| `edition/mpcvrmfg_nvngx.dll` | Edition bridge for DLSS MFG |
+| `edition/sr/nvngx_dlss.dll` | NVIDIA runtime for DLSS SR and DLAA |
+| `edition/mfg/nvngx_dlssg.dll` | NVIDIA runtime for DLSS MFG |
+| `edition/mfg/mpcvrmfg_nvngx.dll` | Edition bridge for DLSS MFG |
 | `edition/DirectML.dll` | DirectML runtime for SVDLUT |
 | `edition/svdlut-fivek-srgb.dmlgraph` | Color Enhancement graph |
 | `VRProfiles/*.ini` | VR projection profiles |

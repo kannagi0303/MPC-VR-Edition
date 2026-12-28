@@ -353,6 +353,7 @@ CMpcVideoRenderer::CMpcVideoRenderer(LPUNKNOWN pUnk, HRESULT* phr)
 	}
 
 	vrstartup::Begin(this);
+	m_switchTrace.Open(g_hInst);
 	DLog(L"Windows {}", GetWindowsVersion());
 	DLog(GetNameAndVersion());
 
@@ -446,10 +447,13 @@ CMpcVideoRenderer::CMpcVideoRenderer(LPUNKNOWN pUnk, HRESULT* phr)
 
 CMpcVideoRenderer::~CMpcVideoRenderer()
 {
+	m_switchTrace.Mark("destroy.source");
 	ShutdownEditionSource();
 	DLog(L"CMpcVideoRenderer::~CMpcVideoRenderer()");
 
+	m_switchTrace.Mark("destroy.ui");
 	ReleaseEditionUiState();
+	m_switchTrace.Mark("destroy.parent");
 
 	if (m_hWndParentMain) {
 		RemoveParentWndProc(m_hWndParentMain);
@@ -459,12 +463,17 @@ CMpcVideoRenderer::~CMpcVideoRenderer()
 		PostMessageW(m_hWndParentMain, WM_SWITCH_FULLSCREEN, 0, 0);
 	}
 
+	m_switchTrace.Mark("destroy.detach", m_hWndWindow ? GetWindowThreadProcessId(m_hWndWindow, nullptr) : 0);
 	const HWND detached = DetachRendererWindow(m_hWndWindow, this, m_VideoProcessor != nullptr);
+	m_switchTrace.Mark("destroy.processor");
 	m_VideoProcessor.reset();
+	m_switchTrace.Mark("destroy.close");
 	CloseDetachedWindow(detached);
+	m_switchTrace.Mark("destroy.unregister");
 	UnregisterClassW(RendererWindowClassName, g_hInst);
 
 	vrstartup::End(this);
+	m_switchTrace.Mark("destroy.body.done");
 	g_nInstance--; // always decrement g_nInstance in the destructor
 }
 
@@ -571,12 +580,14 @@ HRESULT CMpcVideoRenderer::CheckMediaType(const CMediaType* pmt)
 
 HRESULT CMpcVideoRenderer::SetMediaType(const CMediaType *pmt)
 {
+	m_switchTrace.Mark("media.enter");
 	DLog(L"CMpcVideoRenderer::SetMediaType()\n{}", MediaType2Str(pmt));
 
 	CheckPointer(pmt, E_POINTER);
 	CheckPointer(pmt->pbFormat, E_POINTER);
 
 	CAutoLock cVideoLock(&m_InterfaceLock);
+	m_switchTrace.Mark("media.wait.render");
 	CAutoLock cRendererLock(&m_RendererLock);
 
 	CSize framesize, aspect;
@@ -584,6 +595,7 @@ HRESULT CMpcVideoRenderer::SetMediaType(const CMediaType *pmt)
 	m_VideoProcessor->GetAspectRatio(aspect.cx, aspect.cy);
 
 	CMediaType mt(*pmt);
+	m_switchTrace.Mark("media.locked", mt.subtype.Data1, mt != m_inputMT);
     // In-band media changes are drained by ReceiveEditionSample. An
     // out-of-band reconnect must not reconfigure the VP while an earlier
     // acknowledged original is still in the delivery worker. Never wait
@@ -612,9 +624,12 @@ HRESULT CMpcVideoRenderer::SetMediaType(const CMediaType *pmt)
 		}
 	}
 
+	m_switchTrace.Mark("media.init", inputPin->FrameInVideoMem());
 	if (mt != m_inputMT && !m_VideoProcessor->InitMediaType(&mt)) {
+		m_switchTrace.Mark("media.init.failed");
 		return VFW_E_UNSUPPORTED_VIDEO;
 	}
+	m_switchTrace.Mark("media.init.done");
 
 	if (!m_videoRect.IsRectNull()) {
 		m_VideoProcessor->SetVideoRect(m_videoRect);
@@ -622,6 +637,7 @@ HRESULT CMpcVideoRenderer::SetMediaType(const CMediaType *pmt)
 
 	CSize framesizeNew, aspectNew;
 	m_VideoProcessor->GetVideoSize(framesizeNew.cx, framesizeNew.cy);
+	m_switchTrace.Mark("media.size", DWORD(framesizeNew.cx), DWORD(framesizeNew.cy));
 	m_VideoProcessor->GetAspectRatio(aspectNew.cx, aspectNew.cy);
 
 	if (framesize.cx && aspect.cx && m_pSink) {
@@ -805,6 +821,7 @@ STDMETHODIMP CMpcVideoRenderer::NonDelegatingQueryInterface(REFIID riid, void** 
 // IMediaFilter
 STDMETHODIMP CMpcVideoRenderer::Run(REFERENCE_TIME rtStart)
 {
+	m_switchTrace.Mark("run.enter");
 	DLog(L"CMpcVideoRenderer::Run()");
 
 	if (m_State == State_Running) {
@@ -816,6 +833,7 @@ STDMETHODIMP CMpcVideoRenderer::Run(REFERENCE_TIME rtStart)
 
 	const auto hr = CBaseVideoRenderer2::Run(rtStart);
 	CompleteEditionRun(hr);
+	m_switchTrace.Mark("run.done", hr);
 	return hr;
 }
 
@@ -825,8 +843,11 @@ STDMETHODIMP CMpcVideoRenderer::Pause()
 
 	const auto previous = BeginEditionPause();
 
+	m_switchTrace.Mark("pause.base", previous);
 	const HRESULT hr = CBaseVideoRenderer2::Pause();
+	m_switchTrace.Mark("pause.base.done", hr);
 	CompleteEditionPause(hr, previous);
+	m_switchTrace.Mark("pause.done", hr);
 	return hr;
 }
 
@@ -835,7 +856,9 @@ STDMETHODIMP CMpcVideoRenderer::Stop()
 	DLog(L"CMpcVideoRenderer::Stop()");
 
 	BeginEditionStop();
+	m_switchTrace.Mark("stop.base");
     const HRESULT hr = CBaseVideoRenderer2::Stop();
+	m_switchTrace.Mark("stop.done", hr);
 	return hr;
 }
 

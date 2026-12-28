@@ -115,6 +115,7 @@ void CMpcVideoRenderer::CompleteEditionRun(HRESULT hr)
 
 FILTER_STATE CMpcVideoRenderer::BeginEditionPause()
 {
+	m_switchTrace.Mark("pause.enter");
 	const FILTER_STATE previous = m_filterState;
 	if (previous == State_Stopped) { ResumeEditionDelivery(true); m_featureOsdRun.fetch_add(1, std::memory_order_relaxed); }
 	m_filterState = State_Paused;
@@ -130,34 +131,43 @@ void CMpcVideoRenderer::CompleteEditionPause(HRESULT hr, FILTER_STATE previous)
 {
 	const auto ticket = m_playbackCancel.Capture();
 	if (SUCCEEDED(hr) && previous == State_Running && !ticket->Cancelled()) {
+		m_switchTrace.Mark("pause.wait.render", m_switchTrace.PresentThread());
 		CAutoLock cRendererLock(&m_RendererLock);
+		m_switchTrace.Mark("pause.locked");
 		if (ticket->Cancelled() || m_filterState != State_Paused) return;
 		if (auto* dx11 = dynamic_cast<CDX11VideoProcessor*>(m_VideoProcessor.get()))
 			dx11->InvalidateCompletedBackBuffer();
 		if (m_bValidBuffer && !ticket->Cancelled() &&
 			m_VideoProcessor->Type() == VP_DX11 && (m_Sets.ShowStartupLogo() || !m_Sets.bHideEditionOsd || m_Sets.bShowFeatureBadges || m_Sets.bShowStats)) {
+			m_switchTrace.Mark("pause.redraw");
 			Redraw();
+			m_switchTrace.Mark("pause.redraw.done");
 		}
 	}
 }
 
 void CMpcVideoRenderer::BeginEditionStop()
 {
+	m_switchTrace.Mark("stop.enter");
 	m_filterState = State_Stopped;
 	CancelEditionDelivery(true);
+	m_switchTrace.Mark("stop.cancelled");
 	m_bValidBuffer = false;
 	m_bStartupOverlayPending.store(false, std::memory_order_release);
 	// Stopped is not initialization; don't keep (or resurrect) the label.
 	if (m_hWndWindow) PostMessageW(m_hWndWindow, WM_VR_STARTUP_OVERLAY, FALSE, 0);
 
 	{
+		m_switchTrace.Mark("stop.wait.render", m_switchTrace.PresentThread());
 		CAutoLock cRendererLock(&m_RendererLock);
+		m_switchTrace.Mark("stop.locked");
 		// A draw already in the driver when Stop arrived may have finished.
 		m_bValidBuffer = false;
 		++m_completedEpoch;
 		ResetSourceTime();
 		m_completedEndOfStream = false;
 		m_VideoProcessor->Flush();
+		m_switchTrace.Mark("stop.flushed");
 	}
 }
 
@@ -213,6 +223,7 @@ void CMpcVideoRenderer::ShutdownEditionSource()
 		m_depthLookahead->Cancel();
 		SetEvent(m_ThreadSignal);
 		m_depthLookahead->Shutdown();
+		m_switchTrace.Mark("destroy.lookahead.done");
 	}
 }
 
@@ -221,7 +232,9 @@ void CMpcVideoRenderer::ReleaseEditionUiState()
 	RemoveToggleKeyHook();
 	if (m_hNoticeTimer) {
 		// Waits for a callback that is running: it must not outlive what it draws with.
+		m_switchTrace.Mark("destroy.timer.wait");
 		DeleteTimerQueueTimer(nullptr, m_hNoticeTimer, INVALID_HANDLE_VALUE);
+		m_switchTrace.Mark("destroy.timer.done");
 		m_hNoticeTimer = nullptr;
 	}
 }

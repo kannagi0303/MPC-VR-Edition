@@ -254,6 +254,7 @@ static bool CanStageCpuNv12(IMediaSample* sample, int pitch, UINT lines, UINT wi
 HRESULT CMpcVideoRenderer::ReceiveEditionSample(IMediaSample* pSample)
 {
     vrstartup::Mark(vrstartup::FirstSample);
+    m_switchTrace.FirstSample();
     // Carry the original generation through every queue and fallback. A
     // delayed sample must never pick up the next file's live ticket.
     const auto ticket = m_playbackCancel.Capture();

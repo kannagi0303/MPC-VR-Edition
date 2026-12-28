@@ -31,7 +31,7 @@ struct Rect { int l=0,t=0,r=1920,b=1080; bool operator==(const Rect&) const = de
 constexpr int DXGI_SWAP_EFFECT_FLIP_DISCARD=4, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL=3;
 struct Desc { UINT Width=1920, Height=1080, Format=87; };
 struct Image { Desc desc; };
-struct Frame { Image image; Rect picture; bool videoOnly=true; uint64_t fence=1; REFERENCE_TIME due=1000000; };
+struct Frame { Image image; Rect picture; bool videoOnly=true; uint64_t fence=1; REFERENCE_TIME due=1000000; bool srHandoff=false; };
 struct Phase { uint64_t serial=1; unsigned index=0; REFERENCE_TIME presentationTime=1000000; };
 struct Batch { Frame target; std::vector<Phase> phases{{}}; };
 enum class UpscaleSlot { BeforeMfg };
@@ -62,6 +62,7 @@ struct CDX11VideoProcessor {
     Size m_processingSize;
     std::deque<Batch> m_completedBatches{Batch{}};
     std::deque<Frame> m_completedFrames{Frame{}};
+    std::optional<REFERENCE_TIME> m_srHandoffDue;
     Mfg m_mfg;
     uint64_t m_completedByteLimit=1000000, pendingBytes=100;
     ULONGLONG m_resizeLastChangeTick=0, m_completedGeometryTick=0;

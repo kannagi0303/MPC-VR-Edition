@@ -24,6 +24,7 @@ static int64_t tick=1;
 static int64_t GetPreciseTick() {return ++tick;}
 static double GetPreciseTicksPerSecond() {return 10000000.;}
 namespace mfg {
+inline constexpr unsigned MaxGenerated = 5;
 struct CadenceTrace {
     struct CompletedQueue {size_t frames,batches; int64_t tail; double before,after; size_t samples;};
     bool Enabled() const {return true;}
@@ -40,12 +41,23 @@ struct Fence {uint64_t completed=10;uint64_t GetCompletedValue() const {return c
 struct Ticket {bool cancelled=false;bool Cancelled() const{return cancelled;}};
 struct Cancel {Ticket t;Ticket* Capture(){return &t;}};
 struct Filter {int m_filterState=State_Running;bool m_bFlushing=false;bool clockOk=true;
+    bool WaitForExtendedStartup() const { return false; }
     REFERENCE_TIME stream=10000000;Cancel m_playbackCancel;std::atomic<bool> m_completedSourceWaiting{false};
     int StreamTime(CRefTime& x){x=stream;return clockOk?S_OK:E_FAIL;}};
 struct Mfg {bool async=true;bool AsyncProducer()const{return async;}};
 struct Pacing {double LeadMs()const{return 1.5;}size_t Samples()const{return 12;}};
 struct CDX11VideoProcessor {
-    struct CompletedFrame {Image image;Rect picture;bool videoOnly=true;uint64_t fence=10,serial=1;unsigned phase=0;int64_t due=10000000,pts=10000000;};
+    struct CompletedFrame {Image image;Rect picture;bool videoOnly=true;uint64_t fence=10,serial=1;unsigned phase=0;int64_t due=10000000,pts=10000000;
+        bool mfg=true,presentRetried=false;};
+    // The fairness fixture models steady MFG playback without an SR handoff.
+    std::optional<REFERENCE_TIME> m_srHandoffDue;
+    bool m_bFullScreen=false,m_bExclusiveScreen=false,m_mfgInputModeKnown=true;
+    struct SR {
+        bool Active() const { return false; }
+        bool HandoffPending() const { return false; }
+    } m_dlssSR;
+    bool PlainOriginalPlayback() const { return false; }
+    REFERENCE_TIME CompletedBackBufferLead(const CompletedFrame&, REFERENCE_TIME margin) const { return margin; }
     struct Batch {CompletedFrame target;std::vector<unsigned> phases{0,1,2};};
     bool m_extendedStartupPending=false,m_completedFailed=false,permit=false,batchReady=true;
     unsigned m_mfgMultiplier=2,m_SwapChainFmt=87;
@@ -85,6 +97,7 @@ struct CDX11VideoProcessor {
 const char* CDX11VideoProcessor::Head(REFERENCE_TIME due,REFERENCE_TIME stream,uint64_t completed,std::optional<uint64_t>& deferredFrameFence) {
     const bool hasCompletedFrame=!m_completedFrames.empty();
     const auto margin=35000;
+    bool overlapOriginal=false;
 
 #include "FairAdmission.generated.inc"
 

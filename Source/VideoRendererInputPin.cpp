@@ -153,9 +153,13 @@ STDMETHODIMP CVideoRendererInputPin::NewSegment(REFERENCE_TIME startTime, REFERE
 
 STDMETHODIMP CVideoRendererInputPin::BeginFlush()
 {
+	m_pBaseRenderer->m_switchTrace.Mark("flush.begin");
 	m_pBaseRenderer->CancelEditionDelivery();
+	m_pBaseRenderer->m_switchTrace.Mark("flush.wait.receive");
 	CAutoLock cReceiveLock(&m_csReceive);
+	m_pBaseRenderer->m_switchTrace.Mark("flush.locked");
 	const auto hr = CRendererInputPin::BeginFlush();
+	m_pBaseRenderer->m_switchTrace.Mark("flush.begin.done", hr);
 	return hr;
 }
 
@@ -163,16 +167,20 @@ STDMETHODIMP CVideoRendererInputPin::BeginFlush()
 // timeline visible. An old Receive still holds its cancelled ticket.
 STDMETHODIMP CVideoRendererInputPin::EndFlush()
 {
+    m_pBaseRenderer->m_switchTrace.Mark("flush.end");
     const HRESULT hr = CRendererInputPin::EndFlush();
     if (SUCCEEDED(hr)) m_pBaseRenderer->ResumeEditionDelivery();
+    m_pBaseRenderer->m_switchTrace.Mark("flush.end.done", hr);
     return hr;
 }
 
 STDMETHODIMP CVideoRendererInputPin::EndOfStream()
 {
+	m_pBaseRenderer->m_switchTrace.Mark("eos.enter");
 	const auto ticket = m_pBaseRenderer->m_playbackCancel.Capture();
     const auto epoch = m_pBaseRenderer->m_depthLookahead ? m_pBaseRenderer->m_depthLookahead->Epoch() : 0;
 	m_pBaseRenderer->DrainLookahead();
+	m_pBaseRenderer->m_switchTrace.Mark("eos.drained");
     // If Stop/BeginFlush arrived during Drain, this EOS belongs to the
     // cancelled timeline. Never notify completion of the next film.
     // NewSegment retires the queue epoch even if the permanent playback

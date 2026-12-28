@@ -494,10 +494,11 @@ struct CDlssSR::Session
 	bool Open(ID3D11Device1* renderDevice, bool async, const std::stop_token& stop,
 		std::atomic<bool>* interopReady)
 	{
-		const auto directory = std::filesystem::path(NgxRuntime::EditionDir());
+		// Advertise only SR to NGX. The sibling DLSS-G runtime has its own loader.
+		const auto directory = std::filesystem::path(NgxRuntime::EditionDir()) / L"sr";
 		std::error_code error;
 		if (!std::filesystem::is_regular_file(directory / L"nvngx_dlss.dll", error)) {
-			failure = L"Inactive (missing edition/nvngx_dlss.dll)";
+			failure = L"Inactive (missing edition/sr/nvngx_dlss.dll)";
 			return false;
 		}
 		wchar_t localAppData[MAX_PATH]{};

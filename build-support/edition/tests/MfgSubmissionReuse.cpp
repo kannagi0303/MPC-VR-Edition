@@ -46,7 +46,8 @@ struct Runtime {
     Evaluation result;
     Evaluation Evaluate(ID3D12GraphicsCommandList* work,ID3D12Resource* real,ID3D12Resource* depth,
         ID3D12Resource* motion,const std::array<ID3D12Resource*,MaxGenerated>& out,
-        const std::array<ID3D12Resource*,MaxGenerated>& flag,unsigned mult,bool reset) {
+        const std::array<ID3D12Resource*,MaxGenerated>& flag,unsigned mult,bool reset,unsigned long long frameId) {
+        assert(frameId==1);
         for(auto p:{real,depth,motion}) assert(p->state==D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         for(unsigned i=0;i<mult-1;++i) {
             assert(out[i]->state==D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -65,6 +66,7 @@ void Verify(unsigned multiplier,bool reset,bool hasFlow,Runtime::Evaluation resu
         bank.generated[i].d12={&outputs[i]}; bank.disabled[i]={&flags[i]};
     }
     Ptr zero{&zeros}; Runtime runtime{result}; ID3D12GraphicsCommandList list; auto* work=&list;
+    constexpr unsigned long long backbufferFrameId=1;
 #include "MfgTransitionCommands.generated.inc"
     assert(evaluation==result);
     std::vector<Event> expected;

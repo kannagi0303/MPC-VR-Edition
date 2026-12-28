@@ -150,13 +150,18 @@ void CDX11VideoProcessor::ResetEditionVideoProcessor()
         m_futureOriginal = {};
         FinishEarlyOriginal();
     }
+	m_pFilter->m_switchTrace.Mark("sr.reset");
 	m_dlssSR.Reset();
+	m_pFilter->m_switchTrace.Mark("sr.reset.done");
 	m_dlssSRSource.Release();
 	m_depthOverlayCapture.Release();
+	if (m_fastShutdown) m_pFilter->m_switchTrace.Mark("sr.textures.done");
     // These independent VPs were configured against the previous media/device
     // domain, even if the new source has the same format and dimensions.
     m_adaptiveTone.sourceCscVP.ReleaseVideoDevice();
+    if (m_fastShutdown) m_pFilter->m_switchTrace.Mark("vp.csc.done");
     m_adaptiveTone.sourceVsrVP.ReleaseVideoDevice();
+    if (m_fastShutdown) m_pFilter->m_switchTrace.Mark("vp.vsr.done");
     m_adaptiveTone.sourceVsrKey = {};
     m_adaptiveTone.sourceVsrReady = false;
     // A media-format change also invalidates the dedicated post-MFG VP.
@@ -165,10 +170,15 @@ void CDX11VideoProcessor::ResetEditionVideoProcessor()
 
 void CDX11VideoProcessor::StopEditionDevice()
 {
+	m_pFilter->m_switchTrace.Mark("device.clear");
 	ClearCompletedFrames(true);
+	m_pFilter->m_switchTrace.Mark("device.mfg");
 	StopMfg(true, m_fastShutdown);
+	m_pFilter->m_switchTrace.Mark("device.depth");
 	m_depth.Stop(m_fastShutdown);
+	m_pFilter->m_switchTrace.Mark("device.lut");
 	ReleaseSvdLut();
+	m_pFilter->m_switchTrace.Mark("device.stop.done");
 }
 
 void CDX11VideoProcessor::ReleaseEditionProjectionResources()
@@ -204,6 +214,7 @@ void CDX11VideoProcessor::ReleaseEditionOverlayResources()
 
 void CDX11VideoProcessor::FlushEdition()
 {
+	m_pFilter->m_switchTrace.Mark("dx11.flush");
 	CancelStartupPrime();
 	// A real graph Stop (including switching media) is terminal for this
 	// playback session. Unlike Seek/BeginFlush, it must not wait for model
@@ -216,7 +227,9 @@ void CDX11VideoProcessor::FlushEdition()
 	} else {
 		m_mfgDisplayRate.BreakContinuity();
 	}
+	m_pFilter->m_switchTrace.Mark("dx11.clear", stopping);
 	ClearCompletedFrames(false);
+	m_pFilter->m_switchTrace.Mark("dx11.history");
 	ResetSvdLutHistory();
 	m_depth.StopLookahead();
 	m_depth.ResetHistory();
@@ -226,14 +239,18 @@ void CDX11VideoProcessor::FlushEdition()
 		// abandons in-flight warmup without joining its worker. The other
 		// model workers already support safe asynchronous retirement, too.
 		// Normal Seek keeps the old history-only behavior below.
+		m_pFilter->m_switchTrace.Mark("dx11.stop.mfg");
 		StopMfg(true, true);
+		m_pFilter->m_switchTrace.Mark("dx11.stop.depth");
 		m_depth.Stop(true);
+		m_pFilter->m_switchTrace.Mark("dx11.stop.lut");
 		ReleaseSvdLut(true);
 	} else {
 		StopMfg(false);
 		m_mfg.ResetHistory();
 	}
 	m_mfgAutoEpoch = m_mfgAutoLastPts = -1;
+	m_pFilter->m_switchTrace.Mark("dx11.flush.done");
 }
 
 
@@ -260,7 +277,12 @@ void CDX11VideoProcessor::InitializeEdition(Settings_t& config)
 void CDX11VideoProcessor::BeginEditionShutdown()
 {
 	m_fastShutdown = true;
+	auto* trace = &m_pFilter->m_switchTrace;
+	m_beforeDepth.recorder = m_afterDepth.recorder = m_afterSR.recorder = trace;
+	m_beforeMfg.recorder = m_afterMfg.recorder = trace;
+	m_pFilter->m_switchTrace.Mark("presenter.join");
 	m_completedPresenter.Stop();
+	m_pFilter->m_switchTrace.Mark("presenter.join.done");
 }
 
 void CDX11VideoProcessor::BeginEditionSample(IMediaSample* pSample)

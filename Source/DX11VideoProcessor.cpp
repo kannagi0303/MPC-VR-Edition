@@ -492,10 +492,16 @@ CDX11VideoProcessor::~CDX11VideoProcessor()
 
 	ReleaseDevice();
 
+	auto& trace = m_pFilter->m_switchTrace;
 	m_pDXGIFactory1.Release();
 
-	MH_RemoveHook(SetWindowPos);
-	MH_RemoveHook(SetWindowLongA);
+	trace.Mark("hook.pos.begin");
+	const auto pos = MH_RemoveHook(SetWindowPos);
+	trace.Mark("hook.pos.done", static_cast<DWORD>(pos));
+	trace.Mark("hook.long.begin");
+	const auto style = MH_RemoveHook(SetWindowLongA);
+	trace.Mark("hook.long.done", static_cast<DWORD>(style));
+	trace.Mark("dx11.body.done");
 }
 
 void CDX11VideoProcessor::FillDisplayParams()
@@ -684,18 +690,23 @@ bool CDX11VideoProcessor::Initialized() const
 
 void CDX11VideoProcessor::ReleaseVP()
 {
+	auto* trace = m_fastShutdown ? &m_pFilter->m_switchTrace : nullptr;
 	ResetEditionVideoProcessor();
+	if (trace) trace->Mark("vp.edition.done");
 	DLog(L"CDX11VideoProcessor::ReleaseVP()");
 
 	m_pFilter->ResetStreamingTimes2();
 	m_RenderStats.Reset();
 
 	if (m_pDeviceContext) {
+		if (trace) trace->Mark("vp.clear.begin");
 		m_pDeviceContext->ClearState();
+		if (trace) trace->Mark("vp.clear.done");
 	}
 
 	m_TexSrcVideo.Release();
 	m_mfgNativeInput.Release();
+	if (trace) trace->Mark("vp.input.done");
 	m_jvrSource.Release();
 	m_jvrFrame.Release();
 	m_TexConvertOutput.Release();
@@ -703,12 +714,15 @@ void CDX11VideoProcessor::ReleaseVP()
 	m_TexsPostScale.Release();
 	m_processingTexture.Release();
 	m_processingPostScale.Release();
+	if (trace) trace->Mark("vp.textures.done");
 	m_processingSize = CSize(0, 0);
 
 	m_PSConvColorData.Release();
 	m_pDoviCurvesConstantBuffer.Release();
 
+	if (trace) trace->Mark("vp.processor.begin");
 	m_D3D11VP.ReleaseVideoProcessor();
+	if (trace) trace->Mark("vp.processor.done");
 	m_strCorrection = nullptr;
 
 	m_srcParams      = {};
@@ -720,11 +734,14 @@ void CDX11VideoProcessor::ReleaseVP()
 
 void CDX11VideoProcessor::ReleaseDevice()
 {
+	auto* trace = m_fastShutdown ? &m_pFilter->m_switchTrace : nullptr;
 	StopEditionDevice();
 	DLog(L"CDX11VideoProcessor::ReleaseDevice()");
 
 	ReleaseVP();
+	if (trace) trace->Mark("vp.device.begin");
 	m_D3D11VP.ReleaseVideoDevice();
+	if (trace) trace->Mark("vp.device.done");
 
 	m_StatsBackground.InvalidateDeviceObjects();
     m_visualGeometry.InvalidateDeviceObjects();
@@ -744,6 +761,7 @@ void CDX11VideoProcessor::ReleaseDevice()
 	m_pAlphaBitmapVertex.Release();
 	m_TexAlphaBitmap.Release();
 
+	if (trace) trace->Mark("device.visuals.done");
 	ClearPreScaleShaders();
 	ClearPostScaleShaders();
 	m_pPSCorrection.Release();
@@ -776,7 +794,9 @@ void CDX11VideoProcessor::ReleaseDevice()
 	m_pPS_Simple.Release();
 	ReleaseEditionProjectionResources();
 	m_pPS_BitmapToFrame.Release();
+	if (trace) trace->Mark("device.shaders.done");
 	ReleaseEditionOverlayResources();
+	if (trace) trace->Mark("device.overlay.done");
 	m_pSamplerPoint.Release();
 	m_pSamplerLinear.Release();
 	m_pSamplerDither.Release();
@@ -791,12 +811,17 @@ void CDX11VideoProcessor::ReleaseDevice()
 	m_pHalfOUtoInterlaceConstantBuffer.Release();
 	m_pFinalPassConstantBuffer.Release();
 
+	if (trace) trace->Mark("device.buffers.done");
 	if (m_pDeviceContext) {
 		// Keep the D3D11 drain for legacy swap effects. Never remove
 		// GPU synchronization merely to accelerate renderer shutdown.
+		if (trace) trace->Mark("device.flush.begin");
 		m_pDeviceContext->Flush();
+		if (trace) trace->Mark("device.flush.done");
 	}
+	if (trace) trace->Mark("context.release.begin");
 	m_pDeviceContext.Release();
+	if (trace) trace->Mark("context.release.done");
 	m_bCallbackDeviceIsSet = false;
 
 #if (1 && _DEBUG)
@@ -811,7 +836,9 @@ void CDX11VideoProcessor::ReleaseDevice()
 	}
 #endif
 
+	if (trace) trace->Mark("device.release.begin");
 	m_pDevice.Release();
+	if (trace) trace->Mark("device.release.done");
 }
 
 void CDX11VideoProcessor::ReleaseSwapChain()

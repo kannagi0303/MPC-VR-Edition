@@ -315,7 +315,9 @@ void CDX11VideoProcessor::StopMfg(bool release, bool fastShutdown, bool preserve
     m_mfgRepeatTiming.Reset();
     if (release) m_mfgDecodedDifference = {};
     // Presenter never blocks on RendererLock, so joining under it is safe.
+    if (release) m_pFilter->m_switchTrace.Mark("mfg.join");
     m_mfgThread.Stop();
+    if (release) m_pFilter->m_switchTrace.Mark("mfg.join.done");
     m_postSrCuts.clear();
     if (m_dlssSRAfterMfg) {
         m_dlssSR.ResetHistory();

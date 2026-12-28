@@ -30,6 +30,7 @@
 HRESULT CMpcVideoRenderer::CompleteConnect(IPin* pReceivePin)
 {
     vrstartup::Mark(vrstartup::Connect);
+	m_switchTrace.Mark("connect.enter");
 	m_strFilm.clear();
 	m_localFile = false;
 	m_avcSourceClock.reset();
@@ -74,7 +75,9 @@ HRESULT CMpcVideoRenderer::CompleteConnect(IPin* pReceivePin)
         }
     }
 	const HRESULT hr = __super::CompleteConnect(pReceivePin);
+	m_switchTrace.Mark("connect.base.done", hr);
 	if (SUCCEEDED(hr)) {
+		m_switchTrace.Connected();
 		auto profile = jvr::FindMediaProfile(g_hInst, m_strFilm);
 		CAutoLock render(&m_RendererLock);
 		m_jvrMediaProfile = std::move(profile);
@@ -92,21 +95,28 @@ HRESULT CMpcVideoRenderer::CompleteConnect(IPin* pReceivePin)
 			dx11->Configure(m_Sets);
 		}
 	}
+	m_switchTrace.Mark("connect.done", hr);
 	return hr;
 }
 
 HRESULT CMpcVideoRenderer::BreakConnect()
 {
+	m_switchTrace.Mark("disconnect.enter");
     // DirectShow normally stops before disconnecting. Do not wait under
     // graph locks, and do not retire a live timeline on a failed disconnect.
-    if (!OriginalDeliveryIdle() && !m_playbackCancel.Capture()->Cancelled()) return VFW_E_WRONG_STATE;
+    if (!OriginalDeliveryIdle() && !m_playbackCancel.Capture()->Cancelled()) {
+        m_switchTrace.Mark("disconnect.busy");
+        return VFW_E_WRONG_STATE;
+    }
 	const HRESULT hr = __super::BreakConnect();
+	m_switchTrace.Mark("disconnect.base.done", hr);
 	if (SUCCEEDED(hr)) {
         if (m_depthLookahead && m_depthLookahead->OriginalColor()) CancelEditionDelivery();
 		CAutoLock render(&m_RendererLock);
 		m_jvrMediaProfile.reset();
 		m_connectedWait.reset();
 	}
+	m_switchTrace.Mark("disconnect.done", hr);
 	return hr;
 }
 

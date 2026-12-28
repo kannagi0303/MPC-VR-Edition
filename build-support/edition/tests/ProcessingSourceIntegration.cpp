@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <atomic>
 #include <optional>
+#include <array>
+#include <dxgiformat.h>
 #include <d3d9.h>
 #include <VersionHelpers.h>
 #include "Edition/VideoFrame.h"
@@ -65,6 +67,7 @@ struct __declspec(uuid("665CC9E8-6334-4B58-99B4-77B399D70071")) ID3D11Texture2D 
 };
 template<class T> struct CComPtr {
     T* p = nullptr;
+    operator T*() const { return p; }
     T** operator&() { return &p; }
     CComPtr& operator=(T* value) { p = value; return *this; }
 };
@@ -72,7 +75,19 @@ uint64_t GetPreciseTick() { static uint64_t tick = 100; return ++tick; }
 #define DLogIf(...) ((void)0)
 #define DLog(...) ((void)0)
 
-struct Tex2D_t { struct { UINT Width, Height; } desc; };
+// This fixture exercises routing with optional colour disabled. Fail on any
+// GPU operation instead of silently emulating a successful colour conversion.
+[[noreturn]] static void UnexpectedColorWork() {
+    throw std::runtime_error("Disabled colour path issued GPU work");
+}
+struct ID3D11ShaderResourceView;
+constexpr int D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE = 0, Tex2D_DefaultShaderRTarget = 0;
+struct Tex2D_t {
+    struct { UINT Width, Height; DXGI_FORMAT Format = DXGI_FORMAT_UNKNOWN; } desc;
+    CComPtr<ID3D11Texture2D> pTexture;
+    CComPtr<ID3D11ShaderResourceView> pShaderResource;
+    HRESULT CheckCreate(void*, DXGI_FORMAT, UINT, UINT, int) { UnexpectedColorWork(); }
+};
 struct CDX11VideoProcessor {
     std::vector<std::string> events;
     struct History {
@@ -93,8 +108,47 @@ struct CDX11VideoProcessor {
     struct VideoProcessor {
         bool ready = false;
         bool IsReady() const { return ready; }
+        struct Held { ID3D11Texture2D* pTexture; UINT ArraySlice; };
+        Held HoldFrame() const { UnexpectedColorWork(); }
+        void ReleaseVideoDevice() { UnexpectedColorWork(); }
+        HRESULT InitVideoDevice(void*, void*, UINT) { UnexpectedColorWork(); }
+        HRESULT InitVideoProcessor(DXGI_FORMAT, UINT, UINT, DXVA2_ExtendedFormat, int, bool, DXGI_FORMAT&) { UnexpectedColorWork(); }
+        HRESULT SetSuperRes(int) { UnexpectedColorWork(); }
+        HRESULT ProcessExternal(ID3D11Texture2D*, UINT, ID3D11Texture2D*, const CRect&, const CRect&) { UnexpectedColorWork(); }
     } m_D3D11VP;
+    struct {
+        VideoProcessor sourceCscVP, sourceVsrVP;
+        Tex2D_t sourceRaw{}, sourceOutput{}, sourceVsrOutput{};
+        std::array<UINT,7> sourceVsrKey{};
+        bool sourceVsrReady = false, sourceToneBeforeUpscale = false;
+    } m_adaptiveTone;
+    struct Context {
+        void OMSetRenderTargets(UINT, void*, void*) { UnexpectedColorWork(); }
+        void PSSetShaderResources(UINT, UINT, ID3D11ShaderResourceView**) { UnexpectedColorWork(); }
+    } context;
+    Context* m_pDeviceContext = &context;
+    void* m_pDevice = nullptr;
+    DXVA2_ProcAmpValues m_DXVA2ProcAmpValues{};
+    DXVA2_ExtendedFormat m_srcExFmt{};
+    DXGI_FORMAT m_srcDXGIFormat = DXGI_FORMAT_UNKNOWN, m_D3D11OutputFmt = DXGI_FORMAT_UNKNOWN;
+    Tex2D_t m_TexSrcVideo{}, m_TexConvertOutput{};
+    struct { UINT CDepth = 8; } m_srcParams;
+    struct { bool bValid = false; } m_Dovi;
+    struct { bool bEnable = false; } m_PSConvColorData;
+    UINT m_srcWidth = 0, m_srcHeight = 0, m_VendorId = PCIV_NVIDIA;
+    int m_iRotation = 0, m_iVPSuperRes = SUPERRES_Disable, m_SampleFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
+    bool m_bInterlaced = false, m_bFlip = false, m_bVPUseSuperRes = false, m_bVPScaling = false;
+    bool PerceptualEnabled() const { return false; }
+    bool OptionalColorSupported() const { return false; }
+    bool SourceToneEligible() const { return true; }
+    bool DepthOverlayEnabled() const { return false; }
+    const Tex2D_t* ReuseEarlyOriginal(const CRect&, const CRect&, REFERENCE_TIME, bool) { UnexpectedColorWork(); }
+    HRESULT D3D11VPPass(ID3D11Texture2D*, const CRect&, const CRect&, bool) { UnexpectedColorWork(); }
+    HRESULT ConvertColorPass(ID3D11Texture2D*) { UnexpectedColorWork(); }
+    ID3D11Texture2D* PrepareSourceTone(const Tex2D_t&, const CRect&, REFERENCE_TIME) { UnexpectedColorWork(); }
+    void RecordEditionVsr(const CRect&, const CRect&, bool) { UnexpectedColorWork(); }
     struct Filter {
+        bool m_bClockStalled = false;
         struct { bool bWaitForExtendedStartup = false; } m_Sets;
         bool WaitForExtendedStartup() const { return m_Sets.bWaitForExtendedStartup; }
         FILTER_STATE m_filterState = State_Running;
@@ -132,6 +186,8 @@ struct CDX11VideoProcessor {
     };
     std::optional<CompletedFrame> m_completedLast, m_completedTarget;
     bool m_mfgInputModeKnown = false, m_completingSample = false;
+    bool m_mfgLegacyFallbackActive = false, legacyFramesPending = false;
+    bool LegacyFramesPending() const { return legacyFramesPending; }
     bool m_mfgPresentFailed = false, pendingFrames = false, projectJvr = false;
     REFERENCE_TIME m_mfgAutoEpoch = 0, m_mfgAutoLastPts = 0;
     REFERENCE_TIME m_rtStart = 10, m_sampleDuration = 333667, m_rtVideoDelay = 100000;

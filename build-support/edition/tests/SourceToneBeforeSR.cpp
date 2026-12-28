@@ -3,11 +3,13 @@
 #undef NDEBUG
 #include <cassert>
 #include <cstdint>
+#include <deque>
 #include <iostream>
 #include <optional>
 
 namespace {
 using REFERENCE_TIME=int64_t;
+struct DepthPhase;
 constexpr int DXGI_FORMAT_R16G16B16A16_FLOAT=10;
 #define FAILED(x) ((x)<0)
 struct CRect{int l,t,r,b;bool operator==(const CRect&) const=default;int Size()const{return r*b;}};
@@ -22,12 +24,21 @@ struct CDX11VideoProcessor{
  struct{bool sourceToneBeforeUpscale=false;std::optional<bool>srSourceToneRoute;}m_adaptiveTone;
  struct Context{void OMSetRenderTargets(int,void*,void*){}void PSSetShaderResources(int,int,ID3D11ShaderResourceView**){}}ctx;Context*m_pDeviceContext=&ctx;
  struct Depth{int calls=0,awaits=0;ID3D11ShaderResourceView* raw=nullptr;void Update(int,Context*,ID3D11ShaderResourceView* p,CRect,int,REFERENCE_TIME){++calls;raw=p;}void AwaitOriginal(REFERENCE_TIME,REFERENCE_TIME,void*){++awaits;}}m_depth;
- struct SR{CDX11VideoProcessor* owner;int resets=0,calls=0;ID3D11ShaderResourceView* clean=nullptr;Tex2D_t result;void ResetHistory(){++resets;}Tex2D_t* Evaluate(REFERENCE_TIME,float,Depth*,bool,ID3D11ShaderResourceView* p){++calls;clean=p;return owner->evalOK?&result:nullptr;}}m_dlssSR{this};
+ std::deque<REFERENCE_TIME> m_postSrCuts;
+ struct SR{
+  CDX11VideoProcessor* owner;int resets=0,calls=0;ID3D11ShaderResourceView* clean=nullptr;Tex2D_t result;
+  void ResetHistory(){++resets;}
+  // Exercise the explicit copy route and its failure fallback.
+  bool CanPairNativeInput()const{return false;}
+  Tex2D_t* Evaluate(REFERENCE_TIME,float,Depth*,bool,ID3D11ShaderResourceView* p,const DepthPhase*,bool,ID3D11ShaderResourceView*){
+   ++calls;clean=p;return owner->evalOK?&result:nullptr;
+  }
+ }m_dlssSR{this};
  bool SourceToneEligible()const{return eligible;}bool DepthOverlayEnabled()const{return overlayEnabled;}bool UsesDepthSr()const{return srDepth;}bool UsesDepthMfg()const{return mfgDepth;}
  ID3D11Texture2D* PrepareSourceTone(const Tex2D_t& src,CRect,REFERENCE_TIME,ID3D11Texture2D* target){++draws;assert(src.pTexture.p!=target);return drawOK?target:src.pTexture.p;}
  int TextureCopyRect(const Tex2D_t&,ID3D11Texture2D*,CRect,CRect,int,void*,int,bool){++copies;return copyOK?0:-1;}
  bool BlendSourceDepthOverlay(ID3D11Texture2D*,ID3D11ShaderResourceView*,CRect,REFERENCE_TIME){return overlayEnabled;}
- Tex2D_t* EvaluateDlssSR(const Tex2D_t&,Tex2D_t&,const CRect&,REFERENCE_TIME,float,bool*,bool);
+ Tex2D_t* EvaluateDlssSR(const Tex2D_t&,Tex2D_t&,const CRect&,REFERENCE_TIME,float,bool*,bool,const DepthPhase* = nullptr);
 };
 
 #include "DepthSourceToneSr.generated.inc"

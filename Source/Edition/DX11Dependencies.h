@@ -6,6 +6,7 @@
 #include "VisualStatistics.h"
 #include "FeatureOsd.h"
 #include "AdaptiveToneShot.h"
+#include "SwitchTrace.h"
 
 namespace edition { struct VideoFrame; }
 

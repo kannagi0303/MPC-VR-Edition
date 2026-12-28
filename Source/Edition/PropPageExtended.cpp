@@ -422,7 +422,7 @@ void CVRMainPPage::AddEditionHints()
         L"Apply DLSS only at or below the selected source resolution (same limits as RTX VSR).\n"
         L"Target is always the display-fit resolution. DLAA is used at 1:1; otherwise DLSS SR.\n"
         L"Forward/backward Optical Flow validation is requested automatically.\n"
-        L"Requires NVIDIA RTX, 8-bit SDR and edition\\nvngx_dlss.dll. The processing order controls the MFG slot.");
+        L"Requires NVIDIA RTX, 8-bit SDR and edition\\sr\\nvngx_dlss.dll. The processing order controls the MFG slot.");
 	AddHint(IDC_MFG_PROCESSING_MODE,
 		L"Choose whether to upscale before or after frame generation. Both orders support RTX VSR and DLSS SR.\n"
 		L"After-MFG upscaling uses the native-size path when the video and output support it.\n"

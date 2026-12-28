@@ -2,6 +2,7 @@
 // Production method fragments are supplied by the Edition integration runner.
 #undef NDEBUG
 #include "Depth/DepthRawPolicy.h"
+#include "Depth/DepthPhase.h"
 #include <cassert>
 #include <cstdint>
 #include <string_view>
@@ -12,7 +13,10 @@ namespace {
 using std::int64_t;
 struct CDepth {
     static constexpr int64_t MaxEstimateAge = 2000000;
-    struct Estimate { bool view=false; int64_t pts=-1; };
+    struct Estimate { bool view=false; int64_t pts=-1; bool rotated=false; };
+    uint64_t m_generation=0;
+    bool SameColorScene(int64_t a,int64_t b) const {return SceneStart(a)==SceneStart(b);}
+    bool MatchesColorPicture(int w,int h) const {return w==352 && h==192;}
     Estimate map{false,-1}, ready{false,-1};
     int64_t scene=-1,m_playbackPts=-1,m_previousPlaybackPts=-1,m_selectedSourcePts=-1,m_selectedDepthPts=-1,m_originalDuration=400000;
     bool m_depthShader=true;
@@ -22,6 +26,11 @@ struct CDepth {
     int64_t SceneStart(int64_t) const { return scene; }
     Estimate SelectOriginal(int64_t pts); Estimate ForFrame(int64_t pts) const;
 bool Check(int64_t pts,float frameTimeMs,bool inverted) {
+    // Only the original frame is consumed by this fixture.
+    const DepthPhase* phase=nullptr;
+    const float inverseToDepth[2]={};
+    const struct {int cx,cy;} modelSize{352,192};
+    [[maybe_unused]] ID3D11ShaderResourceView* active=nullptr;
 
 #include "DepthConsumerGate.generated.inc"
 

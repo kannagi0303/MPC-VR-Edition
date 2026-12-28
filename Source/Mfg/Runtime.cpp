@@ -172,17 +172,17 @@ bool Runtime::Open(ID3D12Device* device) {
     if(!device) return false;
     auto p=std::make_unique<Impl>(); p->device=device;
     if(!p->exclusive) {status_=L"MFG: another renderer owns the private runtime; normal playback retained";return false;}
-    const auto directory=NgxRuntime::EditionDir();
+    const auto directory=NgxRuntime::EditionDir()+L"\\mfg";
     const auto dll=directory+L"\\nvngx_dlssg.dll";
     p->file=CreateFileW(dll.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(p->file==INVALID_HANDLE_VALUE) {
         const auto error=GetLastError();
-        status_=L"MFG: cannot open edition\\nvngx_dlssg.dll (Win32 "+std::to_wstring(error)+L")";
+        status_=L"MFG: cannot open edition\\mfg\\nvngx_dlssg.dll (Win32 "+std::to_wstring(error)+L")";
         return false;
     }
     // Exact NVIDIA-signed Manager native runtime, independently inventoried.
     if(!Hash(p->file,"8D59D49B36410DD6B62FEF2503A5871D347415BD85D943FA0848563A95DD50C7")) {
-        status_=L"MFG: edition\\nvngx_dlssg.dll hash mismatch"; return false;
+        status_=L"MFG: edition\\mfg\\nvngx_dlssg.dll hash mismatch"; return false;
     }
     p->module=LoadLibraryExW(dll.c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     p->shim=LoadLibraryExW((directory+L"\\mpcvrmfg_nvngx.dll").c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);

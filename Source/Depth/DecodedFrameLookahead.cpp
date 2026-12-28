@@ -156,8 +156,16 @@ void DecodedFrameLookahead::Shutdown()
         m_stopping = true;
     }
     Cancel();
-    if (m_prefetcher.joinable()) m_prefetcher.join();
-    if (m_presenter.joinable()) m_presenter.join();
+    if (m_prefetcher.joinable()) {
+        m_renderer.m_switchTrace.Mark("prefetch.join");
+        m_prefetcher.join();
+        m_renderer.m_switchTrace.Mark("prefetch.join.done");
+    }
+    if (m_presenter.joinable()) {
+        m_renderer.m_switchTrace.Mark("lookahead.join");
+        m_presenter.join();
+        m_renderer.m_switchTrace.Mark("lookahead.join.done");
+    }
 }
 
 void DecodedFrameLookahead::Present()
