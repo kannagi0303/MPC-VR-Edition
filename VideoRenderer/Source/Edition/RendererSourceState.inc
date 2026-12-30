@@ -16,7 +16,7 @@
 	bool m_localFile = false;
 	std::unique_ptr<mfg::AvcPresentationClock> m_avcSourceClock;
 	unsigned m_correctedSourcePts = 0;
-	// Edition lifecycle hooks preserve caller lock scopes; see notes/upstream-integration.md.
+	// Edition lifecycle hooks preserve the caller's lock scope.
 	std::optional<HRESULT> GetEditionBool(LPCSTR field, bool* value);
 	std::optional<HRESULT> GetEditionInt(LPCSTR field, int* value);
 	std::optional<HRESULT> SetEditionBool(LPCSTR field, bool value);

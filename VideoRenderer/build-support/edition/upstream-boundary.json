@@ -63,9 +63,10 @@
     },
     {
       "path": "Source/D3D11VP.h",
-      "maxAdded": 62,
+      "maxAdded": 63,
       "maxRemoved": 2,
-      "reason": "Typed input-hold, external-processing and UAV bridge contracts; native resource order is retained.",
+      "reviewedBlob": "0adb54c717e740642c64bcb7e1d496cd49e67c4e",
+      "reason": "Expose held samples, UAV inputs and external processing at the VP boundary. Delegate vendor selection to ApplyEditionSuperResPolicy.",
       "roles": [
         "edition-seam",
         "native-compatibility"
@@ -93,9 +94,10 @@
     },
     {
       "path": "Source/DX11VideoProcessor.cpp",
-      "maxAdded": 254,
-      "maxRemoved": 127,
-      "reason": "Explicit Edition lifecycle/source/render/statistics hooks; required native geometry and HDR/subtitle compatibility patches.",
+      "maxAdded": 366,
+      "maxRemoved": 192,
+      "reviewedBlob": "68f311bbc3405588a97f0ff2f3efc11a4da326d6",
+      "reason": "Connect Edition processing, projection, startup, cached statistics and overlays. Keep texture, subtitle and HDR compatibility at the device. Batch window hooks and mark VP and device release stages.",
       "fixIds": ["VRF-texture-ring","VRF-dxgi-output","VRF-hdr-capture","VRF-hdr-lock-order","VRF-hdr-device-notify","VRF-display-luminance","VRF-paused-display"],
       "roles": [
         "edition-seam",
@@ -104,9 +106,10 @@
     },
     {
       "path": "Source/DX11VideoProcessor.h",
-      "maxAdded": 69,
+      "maxAdded": 72,
       "maxRemoved": 8,
-      "reason": "Edition fragment imports and narrow native drawing/processing signatures; no copied renderer implementation.",
+      "reviewedBlob": "aa057b2c2875c3925a7484255cbf5b4e6f46b7c3",
+      "reason": "Import Edition fragments and drawing signatures. Three member lifetime markers bracket SR and depth destruction without moving resource owners.",
       "roles": [
         "edition-seam",
         "native-compatibility"
@@ -152,9 +155,10 @@
     },
     {
       "path": "Source/IVideoRenderer.h",
-      "maxAdded": 66,
+      "maxAdded": 69,
       "maxRemoved": 3,
-      "reason": "Stable Edition settings/enum/interface extension includes, private IID and preserved defaults.",
+      "reviewedBlob": "ce4eb8025d00c4616621fef536495d6a32692518",
+      "reason": "Keep the private settings IID, preset methods and Edition fragments. Separate native defaults from Edition defaults and map depth routing onto existing fields.",
       "roles": [
         "edition-seam",
         "settings-contract"
@@ -162,9 +166,10 @@
     },
     {
       "path": "Source/MpcVideoRenderer.rc",
-      "maxAdded": 10,
-      "maxRemoved": 21,
-      "reason": "Edition resource includes, preserved extended page dimensions and native HDR control layout.",
+      "maxAdded": 87,
+      "maxRemoved": 81,
+      "reviewedBlob": "f0abba1868fd00d40d5d5539f0d327507f59749f",
+      "reason": "Host the renderer and Edition tabs in the main property page. Move the native controls and layout margins into the child pane, retaining their IDs and importing Edition dialogs.",
       "roles": [
         "resource-integration"
       ]
@@ -180,9 +185,10 @@
     },
     {
       "path": "Source/PropPage.cpp",
-      "maxAdded": 40,
-      "maxRemoved": 27,
-      "reason": "Edition lifecycle/event hooks and retained native preview transaction.",
+      "maxAdded": 79,
+      "maxRemoved": 60,
+      "reviewedBlob": "f6b5e07810763f186214b2ac3fe9f37b5f29ea22",
+      "reason": "Route native combo data and messages to the renderer pane. Initialize tabs, coordinate VSR and DLSS availability and preserve preview capture and restore.",
       "roles": [
         "edition-seam",
         "native-compatibility"
@@ -190,9 +196,10 @@
     },
     {
       "path": "Source/PropPage.h",
-      "maxAdded": 27,
+      "maxAdded": 53,
       "maxRemoved": 0,
-      "reason": "Private Edition page-hook declarations and unchanged preview checkpoint fields.",
+      "reviewedBlob": "326f94c368dd32dc250a56c715ed270a5ace91a5",
+      "reason": "Declare pane handles, control routing and tab helpers. Keep separate current and captured preview values for cancellation.",
       "roles": [
         "edition-seam"
       ]
@@ -239,9 +246,10 @@
     },
     {
       "path": "Source/VideoRenderer.cpp",
-      "maxAdded": 331,
-      "maxRemoved": 324,
-      "reason": "Native key tables/read/write and startup-only tuning have one owner in the renderer, shared with presets; Edition is composed through explicit hooks. Snapshot locking and save error semantics remain intact.",
+      "maxAdded": 414,
+      "maxRemoved": 353,
+      "reviewedBlob": "11175af57f23ecc3fb2f4bc2aaf8658e3db0bd28",
+      "reason": "Keep one native settings reader and writer shared with presets. Use committed snapshots, Edition message and delivery hooks, switch timing, cancellation and paused redraw guards. Retain subtitle and display fixes.",
       "fixIds": ["VRF-subtitle-clear","VRF-display-reentry","VRF-paused-display"],
       "roles": [
         "edition-seam",
@@ -250,9 +258,10 @@
     },
     {
       "path": "Source/VideoRenderer.h",
-      "maxAdded": 51,
-      "maxRemoved": 2,
-      "reason": "Edition state fragments plus narrow source/window/control override declarations.",
+      "maxAdded": 69,
+      "maxRemoved": 7,
+      "reviewedBlob": "ede3d9dab98cacb0f19679efb398e93a9463754f",
+      "reason": "Declare shared registry helpers, Edition timing and source fragments, playback cancellation, switch trace, window detach and control hooks.",
       "fixIds": ["VRF-paused-display"],
       "roles": [
         "edition-seam",
@@ -261,9 +270,10 @@
     },
     {
       "path": "Source/VideoRendererInputPin.cpp",
-      "maxAdded": 9,
-      "maxRemoved": 2,
-      "reason": "Segment rate propagation, safe sample receipt and subtitle format notification.",
+      "maxAdded": 44,
+      "maxRemoved": 5,
+      "reviewedBlob": "5278bcc2ec003b0d86c500759559312e5c328688",
+      "reason": "Propagate segment timing and decoder state. Cancel delivery before the receive lock, resume after successful EndFlush, drain lookahead at EOS and mark waits for switch diagnostics.",
       "roles": [
         "edition-seam",
         "native-compatibility"
@@ -271,9 +281,10 @@
     },
     {
       "path": "Source/VideoRendererInputPin.h",
-      "maxAdded": 1,
+      "maxAdded": 2,
       "maxRemoved": 0,
-      "reason": "Retained segment-rate handoff field.",
+      "reviewedBlob": "3b280b1bf42ff2fdcedb6f1ce1faf42919637fb0",
+      "reason": "Declare EndFlush and EndOfStream overrides to pair delivery cancellation with resume and lookahead drain.",
       "roles": [
         "edition-seam"
       ]

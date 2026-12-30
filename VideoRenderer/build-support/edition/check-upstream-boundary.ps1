@@ -49,6 +49,10 @@ function Test-ReferenceHash([byte[]]$Data, [string]$Expected) {
     return $false
 }
 
+function Get-ComparisonText([byte[]]$Data) {
+    return [Text.Encoding]::UTF8.GetString($Data).Replace("`r`n", "`n").TrimStart([char]0xFEFF).TrimEnd() + "`n"
+}
+
 $runRoot = Join-Path $projectRoot ('_bin\upstream-audit\run-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $runRoot -Force
 $entries = @()
@@ -73,6 +77,15 @@ foreach ($file in $nativeFiles) {
     }
     $localBytes = [byte[]]@()
     if ($exists) { $localBytes = [IO.File]::ReadAllBytes($local) }
+    # Pin reviewed large seams to the same normalized text used for numstat.
+    # Even a same-size edit must be reviewed. Never refresh the pins here.
+    $pin = if ($approved.Count -eq 1) { $approved[0].reviewedBlob }
+    if ($null -ne $pin) {
+        $actual = Get-GitBlobHash ($utf8.GetBytes((Get-ComparisonText $localBytes)))
+        if ($pin -cne $actual) {
+            $failures += "Native content changed since review: $localPath (expected $pin, found $actual)"
+        }
+    }
     if ($exists -and (Test-ReferenceHash $localBytes $file.gitBlob)) { ++$unchanged; continue }
     $reference = Join-Path $referenceDirectory $file.path
     if (-not (Test-Path -LiteralPath $reference -PathType Leaf)) {
@@ -88,10 +101,8 @@ foreach ($file in $nativeFiles) {
     $after = Join-Path $runRoot ('after\' + $file.path)
     $null = New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($before)) -Force
     $null = New-Item -ItemType Directory -Path ([IO.Path]::GetDirectoryName($after)) -Force
-    $a = [Text.Encoding]::UTF8.GetString($referenceBytes).Replace("`r`n", "`n").TrimStart([char]0xFEFF).TrimEnd()
-    $b = [Text.Encoding]::UTF8.GetString($localBytes).Replace("`r`n", "`n").TrimStart([char]0xFEFF).TrimEnd()
-    [IO.File]::WriteAllText($before, $a + "`n", $utf8)
-    [IO.File]::WriteAllText($after, $b + "`n", $utf8)
+    [IO.File]::WriteAllText($before, (Get-ComparisonText $referenceBytes), $utf8)
+    [IO.File]::WriteAllText($after, (Get-ComparisonText $localBytes), $utf8)
     $diff = & git.exe -c core.autocrlf=false -c core.safecrlf=false diff --no-index --ignore-space-at-eol --ignore-blank-lines --numstat -- $before $after
     if ($LASTEXITCODE -gt 1) { throw "Git comparison failed: $($file.path)" }
     $stats = @($diff | Where-Object { $_ -match '^\d+\s+\d+\s' })

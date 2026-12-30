@@ -10,6 +10,7 @@ $dist = Join-Path $root 'dist'
 $support = Join-Path $root 'VideoRenderer\build-support'
 $output = Join-Path $dist 'MPC-VR-Edition.zip'
 $temp = $output + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+. (Join-Path $PSScriptRoot 'bundle-notices.ps1')
 
 function Get-BundleHash([IO.Stream]$Stream) {
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -52,6 +53,8 @@ try {
     foreach ($profile in $profiles) {
         $files['VRProfiles/' + $profile.Name] = $profile.FullName
     }
+    Assert-RegularPath $files['LICENSE.md']
+    Update-BundleNotices -Path $files['LICENSE.md']
     $hashes = @{}
     foreach ($file in $files.GetEnumerator()) {
         Assert-RegularPath $file.Value
