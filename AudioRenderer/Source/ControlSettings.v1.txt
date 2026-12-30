@@ -1,0 +1,86 @@
+MPC-CC|1|audio
+StereoRoom|Spatial Audio|Stereo source|2|choice|0=Off;1=Natural;2=Surround;3=Binaural to Speakers||preset
+RearRelative|Spatial Audio|Multichannel source|1|choice|0=Stereo Downmix;1=Surround||preset
+Separation|Spatial Audio|Spatial Separation|1|toggle|||preset
+SeparationStrength|Spatial Audio|Strength (%)|50|number|0,100,1,5|Separation|preset
+Cinema|Audio Enhancement|Cinematic Bass|1|toggle|||preset
+CinemaStrength|Audio Enhancement|Strength (%)|100|number|0,100,1,5|Cinema|preset
+VirtualBass|Audio Enhancement|Virtual Bass|0|toggle|||preset
+VirtualBassStrength|Audio Enhancement|Strength (%)|50|number|0,100,1,5|VirtualBass|preset
+FullBand|Audio Enhancement|Virtual Harmonics|0|toggle|||preset
+FullBandStrength|Audio Enhancement|Strength (%)|40|number|0,100,1,5|FullBand|preset
+Transient|Audio Enhancement|Transient Enhancement|0|toggle|||preset
+TransientStrength|Audio Enhancement|Strength (%)|40|number|0,100,1,5|Transient|preset
+Spacing|Speaker Calibration|Center spacing (cm)|162|number|1,5500,0.1,0.1||
+LeftDistance|Speaker Calibration|Left distance (cm)|115.26057435220423|number|0.1,10000,0.1,0.1||
+RightDistance|Speaker Calibration|Right distance (cm)|115.26057435220423|number|0.1,10000,0.1,0.1||
+EarHeight|Speaker Calibration|Ear offset (cm)|0|number|-500,500,0.1,0.1||
+LeftToe|Speaker Calibration|Left toe-in (°)|0|number|-90,90,0.1,0.1||
+RightToe|Speaker Calibration|Right toe-in (°)|0|number|-90,90,0.1,0.1||
+CabinetHeight|Speaker Calibration|Cabinet height (cm)|66|number|1,500,0.1,0.1||
+DriverCount|Speaker Calibration|Drivers per side|3|number|1,64,1,1||
+Driver0|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver1|Speaker Calibration|Diameter (cm)|11|number|0.1,150,0.1,0.1||
+Driver2|Speaker Calibration|Diameter (cm)|24|number|0.1,150,0.1,0.1||
+Driver3|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver4|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver5|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver6|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver7|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver8|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver9|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver10|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver11|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver12|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver13|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver14|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver15|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver16|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver17|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver18|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver19|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver20|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver21|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver22|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver23|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver24|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver25|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver26|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver27|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver28|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver29|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver30|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver31|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver32|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver33|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver34|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver35|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver36|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver37|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver38|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver39|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver40|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver41|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver42|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver43|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver44|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver45|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver46|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver47|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver48|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver49|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver50|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver51|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver52|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver53|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver54|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver55|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver56|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver57|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver58|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver59|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver60|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver61|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver62|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+Driver63|Speaker Calibration|Diameter (cm)|4|number|0.1,150,0.1,0.1||
+SpeakerCalibration|Speaker Calibration|Enable calibration|0|toggle|||

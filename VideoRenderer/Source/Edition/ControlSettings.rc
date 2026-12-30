@@ -1,0 +1,3 @@
+// Control Center reads this resource as data without running the renderer.
+LANGUAGE 0, 0
+29501 RCDATA "ControlSettings.v1.txt"

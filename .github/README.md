@@ -1,28 +1,72 @@
 # ![MPC Video Renderer Edition](assets/edition.gif)
 
-**MPC Video Renderer Edition** adds DLSS and optical flow frame generation, upscaling, SDR color controls, and VR projection to [MPC Video Renderer](https://github.com/Aleksoid1978/VideoRenderer).
+![DLSS SR, NVIDIA DLAA, RTX Video VSR, DLSS MFG, Optical Flow Interpolation, Adaptive Tone, Memory Color, Color Enhancement, Skin Tone and VR Projection](assets/technology-badges.png)
 
-**Download [MPC-VR-Edition](https://github.com/kannagi0303/MPC-VR-Edition/releases)**
+**MPC Video Renderer Edition** adds frame generation, upscaling and color controls to [MPC Video Renderer](https://github.com/Aleksoid1978/VideoRenderer).
 
-[![DLSS SR, DLAA, RTX VSR, DLSS MFG, Optical Flow, Adaptive Tone, Memory Color, Color Enhancement, Skin Tone and VR Projection](assets/technology-badges.png)](#playback-settings)
+**Windows x64**
 
-[Installation](#installation) · [Playback guide](../build-support/README.dist.md) · [Playback badges](#playback-badges-and-statistics) · [Research wiki](https://github.com/kannagi0303/MPC-VR-Edition/wiki)
+<details>
+<summary>Feature details</summary>
+
+Frame generation requires a compatible NVIDIA RTX GPU and driver. The main test system uses an RTX 4060 Ti (16 GB) with a 4K 60 Hz display.
+
+- **DLSS SR** reconstructs fine detail when upscaling video to a higher resolution.
+- **NVIDIA DLAA** smooths jagged edges at the original resolution.
+- **RTX Video VSR** upscales video through the NVIDIA video processor.
+- **DLSS MFG** generates intermediate frames and can fill gaps left by repeated frames.
+- **Optical Flow Interpolation** tracks motion in both directions to generate frames without DLSS MFG.
+- **Adaptive Tone** adjusts contrast as the scene changes.
+- **Memory Color** lets you tune familiar colors such as sky blue and foliage green.
+- **Color Enhancement** adjusts the overall color palette with an SVDLUT color grade.
+- **Skin Tone** lets you fine-tune skin tones separately from the overall color grade.
+- **VR Projection** turns one eye of a supported fisheye video into a flat 16:9 view.
+
+</details>
+
+# ![MPC Audio Renderer Edition](assets/audio-edition.gif)
+
+![Speaker Calibration, Natural Stereo, Stereo Surround, Binaural to Speakers, Multichannel Surround, Cinematic Bass, Virtual Bass, Virtual Harmonics, Transient Enhancement and Spatial Separation](assets/audio-badges.png)
+
+**MPC Audio Renderer Edition** uses your speaker layout to widen stereo sound and render 5.1 or 7.1 tracks as virtual surround on **two front speakers**.
+
+**Windows x64**
+
+<details>
+<summary>Feature details</summary>
+
+Choose separate modes for stereo and multichannel audio. The renderer switches between them based on the input it receives.
+
+- **Speaker Calibration** estimates EQ compensation from driver sizes, speaker spacing, listening distance and toe-in.
+- **Natural Stereo** uses your speaker layout to shape the stereo image while keeping the original left and right mix.
+- **Stereo Surround** adds virtual reflections from the ambience in a stereo track while keeping centered sounds in front.
+- **Binaural to Speakers** reduces crosstalk between your ears when you play a binaural headphone mix through speakers.
+- **Multichannel Surround** places each surround channel in the virtual sound field. Keep 5.1 or 7.1 output enabled in your decoder so the renderer receives each channel separately.
+- **Cinematic Bass** adds low-end weight to impacts and bass notes.
+- **Virtual Bass** uses audible harmonics to suggest low notes your speakers may struggle to reproduce.
+- **Virtual Harmonics** adds bass and treble harmonics and brings out quiet midrange details.
+- **Transient Enhancement** sharpens the attack of sounds such as drum hits and footsteps.
+- **Spatial Separation** lets you adjust how widely sounds spread across the stereo image.
+
+</details>
 
 ## Installation
 
-Use **Windows x64** and a player that supports MPC Video Renderer, such as MPC-BE x64. DLSS and optical flow frame generation require a compatible NVIDIA RTX GPU and driver.
+Use a **Windows x64** player such as MPC-BE x64. The combined ZIP includes Control Center and both renderers. You can register either one or both.
 
 > [!IMPORTANT]
-> Edition and the original MPC Video Renderer share the same DirectShow CLSID. Only one can be registered at a time.
+> Video Renderer Edition and the original MPC Video Renderer share the same DirectShow CLSID. Only one can be registered at a time.
 
-1. Download the Edition ZIP from [Releases](https://github.com/kannagi0303/MPC-VR-Edition/releases) and extract it to a folder you plan to keep. Leave `MPCVRMFG64.ax` and the `edition/` folder together.
-2. Close the player and run `Install_MPCVR_64.cmd` as administrator.
-3. Select **MPC Video Renderer** in your player. In MPC-BE, go to **View → Options → Video**.
-4. Open the renderer settings. On the **Renderer** tab, enable **Use Direct3D 11**. Choose your features under **Edition Extended**, then reopen the video.
+1. Close your player. Extract the entire `MPC-VR-Edition.zip` from [Releases](https://github.com/kannagi0303/MPC-VR-Edition/releases) to a folder you plan to keep. For older packages without Control Center, follow the included README.
+2. Open `MPCControlCenter.exe`. If both renderers are available and unregistered, **Settings** opens with both selected. Choose the renderers you want, click **Register selected**, confirm, and approve the Windows prompt if shown.
+3. In MPC-BE, select **MPC Video Renderer** under **View → Options → Video** for video and **MPC Audio Renderer Edition** under **View → Options → Audio** for audio. Select only the renderers you registered.
+4. For video, enable **Use Direct3D 11** on the player's **Renderer** tab. For audio, open **Audio Renderer** in Control Center to configure your speakers.
 
-To uninstall, run `Uninstall_MPCVR_64.cmd` as administrator. To switch back to the original renderer, register it again after uninstalling Edition.
+To add or remove one renderer later, close your player and open **⚙ Settings** in Control Center. Choose **Register** or **Unregister** on that renderer's card and confirm. Unregister both before moving or deleting the folder. To switch back to the original video renderer, register it again after removing Edition.
 
 ## Playback settings
+
+See the [video playback guide](../VideoRenderer/build-support/README.dist.md) for setup details and troubleshooting.
 
 ### Frame generation and upscaling
 
@@ -67,13 +111,21 @@ For supported progressive SDR full side-by-side fisheye video, **Fisheye to flat
 
 ## Build from source
 
-Install the Visual Studio C++ x64 tools and run [`build-x64.cmd`](../build-x64.cmd). The script rebuilds the renderer and places the local build in `dist/`.
+Install the Visual Studio C++ x64 tools. Control Center also requires Rust for Windows x64 (MSVC). All scripts write to the same `dist/` folder. Share only the combined ZIP. The local build folder contains additional research files.
+
+| Build | Script |
+| --- | --- |
+| Both renderers, Control Center and the combined ZIP | [`build-x64.cmd`](../build-x64.cmd) |
+| Control Center only | [`ControlCenter/build-x64.cmd`](../ControlCenter/build-x64.cmd) |
+| Video only | [`VideoRenderer/build-x64.cmd`](../VideoRenderer/build-x64.cmd) |
+| Audio only | [`AudioRenderer/build-x64.cmd`](../AudioRenderer/build-x64.cmd) |
 
 ## References and licenses
 
+- [Research wiki](https://github.com/kannagi0303/MPC-VR-Edition/wiki)
 - [NVIDIA DLSS](https://github.com/NVIDIA/DLSS)
 - [Project license](LICENSE.md)
-- [Third-party licenses](../licenses/)
+- [Third-party licenses](../VideoRenderer/licenses/)
 
 ## About the Author
 

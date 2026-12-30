@@ -1,0 +1,26 @@
+MPC-CC|1|video
+EnhancementEnabled|Video Enhancement|Enable video enhancement|1|toggle||UseD3D11|preset
+AdaptiveToneStrength|Video Enhancement|Adaptive Tone (%)|100|number|0,100,1,5|UseD3D11,EnhancementEnabled|preset
+MemoryColorStrength|Video Enhancement|Memory Color (%)|100|number|0,100,1,5|UseD3D11,EnhancementEnabled|preset
+ColorEnhancementStrength|Video Enhancement|Color Enhancement (%)|100|number|0,100,1,5|UseD3D11,EnhancementEnabled|preset
+SkinToneStrength|Video Enhancement|Skin Tone (%)|100|number|0,100,1,5|UseD3D11,EnhancementEnabled|preset
+MfgMultiplier|Frame Generation|Frame generation|0|toggle||UseD3D11|preset
+OpticalFlowOnly|Frame Generation|Engine|0|choice|0=DLSS MFG;1=Optical Flow|UseD3D11,MfgMultiplier|preset
+MfgPreset|Frame Generation|MFG preset|0|choice|0=NVIDIA default;65=A · General;67=C · Performance|UseD3D11,MfgMultiplier,!OpticalFlowOnly|preset
+MfgProcessingMode|Frame Generation|Processing order|0|choice|0=Upscale first;1=Generate first|UseD3D11,MfgMultiplier|preset
+WaitForExtendedStartup|Frame Generation|Startup|0|choice|0=Play first;1=Wait for Extended||preset
+VPSuperResolution|Upscaling|RTX VSR · source limit|0|choice|0=Off;1=SD;2=720p;3=1080p;4=1440p|UseD3D11,VPScaling,!DlssSRSourceLimit|preset
+VPScaling|Upscaling|Use for resizing|1|toggle|||preset
+DlssSRSourceLimit|Upscaling|DLSS SR / DLAA · source limit|0|choice|0=Off;1=SD;2=720p;3=1080p;4=1440p|UseD3D11|preset
+ShowStatistics|Statistics & Diagnostics|Show statistics|0|toggle|||
+ShowFeatureBadges|Statistics & Diagnostics|Show Edition statistics|1|toggle||UseD3D11|
+ShowEditionDetails|Statistics & Diagnostics|Show debug diagnostics|0|toggle||UseD3D11,ShowFeatureBadges|hidden
+ShowMfgMotion|Statistics & Diagnostics|Show optical flow|0|toggle||UseD3D11,MfgMultiplier|
+ShowDepthOverlay|Statistics & Diagnostics|Show depth overlay|0|toggle||UseD3D11,DlssSRSourceLimit,ResearchDepthMode=0;UseD3D11,DlssSRSourceLimit,ResearchDepthMode=1;UseD3D11,MfgMultiplier,!OpticalFlowOnly,ResearchDepthMode=0;UseD3D11,MfgMultiplier,!OpticalFlowOnly,ResearchDepthMode=2|depth
+PlaybackBadgeCorner|On-Screen Display|Playback badges|1|choice|0=Off;1=Top left;2=Top right;3=Bottom left;4=Bottom right|UseD3D11|
+ShowStartupLogo|On-Screen Display|Show startup logo|1|toggle||UseD3D11|
+JvrFlatView|VR Projection|Fisheye to flat|0|toggle||UseD3D11|preset
+JvrEye|VR Projection|Eye|0|choice|0=Left;1=Right|UseD3D11,JvrFlatView|preset
+JvrVerticalFraming|VR Projection|Vertical framing|0|number|-60,60,1,5|UseD3D11,JvrFlatView|preset
+JvrReprojection|VR Projection|Reprojection (%)|50|number|0,200,1,5|UseD3D11,JvrFlatView|preset
+ResearchDepthMode|Depth Estimation|Apply depth to|0|choice|0=Both;1=DLSS SR;2=MFG;3=Off|UseD3D11|depth,preset

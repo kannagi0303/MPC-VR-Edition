@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Imported only by the renderer, before Microsoft.Cpp.targets.
+       Item paths are relative to the importing Source project.
+       Keep Edition build dependencies here when updating the upstream project. -->
+  <PropertyGroup Condition="'$(Platform)'=='x64'">
+    <TargetName>MPCVRMFG64</TargetName>
+  </PropertyGroup>
+  <Target Name="PrepareEditionVersion" BeforeTargets="PrepareForBuild">
+    <Exec Command="powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;$(ProjectDir)..\..\build-support\edition-version.ps1&quot; VideoRenderer" />
+  </Target>
+  <ItemDefinitionGroup>
+    <Link>
+      <AdditionalDependencies>$(SolutionDir)vendor\nvidia\lib\nvsdk_ngx_s.lib;comctl32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ResourceCompile Include="Edition\ControlSettings.rc">
+      <AdditionalIncludeDirectories>$(ProjectDir)Edition;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+    <None Include="Edition\ControlSettings.v1.txt" />
+    <ClCompile Include="Mfg\Runtime.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalIncludeDirectories>$(SolutionDir)vendor\nvidia\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="Mfg\Session.cpp" />
+    <ClInclude Include="Mfg\FlowInterpolation.h" />
+    <ClCompile Include="Mfg\FlowInterpolation.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <None Include="Mfg\FlowGrid.hlsli" />
+    <FxCompile Include="Mfg\FlowPack.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)FlowPackBytecode.h</HeaderFileOutput>
+      <VariableName>FlowPackCS</VariableName>
+      <ObjectFileOutput>$(IntDir)FlowPack.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\FlowOcclusion.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)FlowOcclusionBytecode.h</HeaderFileOutput>
+      <VariableName>FlowOcclusionCS</VariableName>
+      <ObjectFileOutput>$(IntDir)FlowOcclusion.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\FlowOcclusionStore.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)FlowOcclusionStoreBytecode.h</HeaderFileOutput>
+      <VariableName>FlowOcclusionStoreCS</VariableName>
+      <ObjectFileOutput>$(IntDir)FlowOcclusionStore.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\FlowOcclusionReuse.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)FlowOcclusionReuseBytecode.h</HeaderFileOutput>
+      <VariableName>FlowOcclusionReuseCS</VariableName>
+      <ObjectFileOutput>$(IntDir)FlowOcclusionReuse.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\FlowInterpolate.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)FlowInterpolateBytecode.h</HeaderFileOutput>
+      <VariableName>FlowInterpolateCS</VariableName>
+      <ObjectFileOutput>$(IntDir)FlowInterpolate.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Mfg\MotionCorrection.hlsl">
+      <ShaderType>Compute</ShaderType>
+      <ShaderModel>5.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)MotionCorrectionBytecode.h</HeaderFileOutput>
+      <VariableName>MfgCorrectionCS</VariableName>
+      <ObjectFileOutput>$(IntDir)MotionCorrection.cso</ObjectFileOutput>
+    </FxCompile>
+    <ClInclude Include="Mfg\MotionCorrection.h" />
+    <ClCompile Include="Mfg\MotionCorrection.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="Mfg\DecodedFrameDifference.cpp" />
+    <ClCompile Include="Mfg\FlowMotionCheck.cpp" />
+    <ClCompile Include="Mfg\PresentationThread.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="DX11VideoProcessorMfg.cpp" />
+    <ClCompile Include="DX11VideoProcessorCompletedFrames.cpp" />
+    <ClCompile Include="DX11VideoProcessorSvdLut.cpp" />
+    <ClCompile Include="Edition\DX11AdaptiveTone.cpp" />
+    <ClInclude Include="Edition\AdaptiveToneShot.h" />
+    <ClInclude Include="Edition\Fixes\SubtitleUpload.h" />
+    <ClInclude Include="Edition\SceneLut.h" />
+    <ClInclude Include="Edition\SceneAnalysis.inc" />
+    <ClInclude Include="Edition\SceneOutput.inc" />
+    <ClInclude Include="Edition\AdaptiveToneShader.h" />
+    <ClInclude Include="Edition\AdaptiveToneCurve.h" />
+    <ClCompile Include="DLSS\DlssOpticalFlow.cpp" />
+    <ClCompile Include="Depth\DepthGpu.cpp" />
+    <ClCompile Include="Depth\DecodedFrameLookahead.cpp" />
+    <ClCompile Include="Depth\DepthNative.cpp">
+      <PreprocessorDefinitions>MPCVR_ENABLE_SVDLUT;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalIncludeDirectories>$(SolutionDir)vendor\directml\include;$(SolutionDir)vendor\directml\flatbuffers\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClCompile Include="Depth\Depth.cpp" />
+    <ClCompile Include="DLSS\DlssSR.cpp">
+      <AdditionalIncludeDirectories>$(SolutionDir)vendor\nvidia\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <ClInclude Include="DLSS\DlssOpticalFlow.h" />
+    <ClInclude Include="DLSS\DlssSR.h" />
+    <ClInclude Include="Depth\DepthGpu.h" />
+    <ClInclude Include="Depth\DepthJobQueue.h" />
+    <ClInclude Include="Depth\DepthNative.h" />
+    <ClInclude Include="DLSS\SvdLutModel.h" />
+    <ClInclude Include="DLSS\SvdLutModel.inc" />
+    <ClInclude Include="DLSS\SvdLutShader.h" />
+    <ClInclude Include="Edition\SvdLutInput.h" />
+    <!-- Keep AVX2 instructions out of the baseline dispatcher, even at link time. -->
+    <ClInclude Include="Edition\RgbaAvx2.h" />
+    <ClInclude Include="Mfg\Nv12DifferenceAvx2.h" />
+    <ClCompile Include="Edition\SvdLutInputAvx2.cpp;Edition\AdaptiveToneAvx2.cpp;Mfg\Nv12DifferenceAvx2.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+      <EnableEnhancedInstructionSet>AdvancedVectorExtensions2</EnableEnhancedInstructionSet>
+      <FloatingPointModel>Precise</FloatingPointModel>
+    </ClCompile>
+    <ClInclude Include="Edition\SuccessfulValueCache.h" />
+    <ClInclude Include="Edition\FixedShaderBytecode.h" />
+    <ClInclude Include="Edition\StartupTiming.h" />
+    <ClInclude Include="Edition\SwitchTrace.h" />
+    <ClInclude Include="Edition\StartupCard.h" />
+    <ClInclude Include="Edition\SvdLutB2AdaptiveLuma.h" />
+    <ClInclude Include="Edition\VideoEnhancementStartup.h" />
+    <ClInclude Include="Depth\DepthPack.h" />
+    <ClInclude Include="Depth\DepthSplitPack.h" />
+    <ClInclude Include="Depth\DepthGpuShaders.h" />
+    <ClInclude Include="Depth\DepthDrawShader.h" />
+    <ClInclude Include="Depth\DepthPhase.h" />
+    <ClInclude Include="Depth\DecodedFrameLookahead.h" />
+    <ClInclude Include="Depth\DepthLookahead.h" />
+    <ClInclude Include="Depth\Depth.h" />
+    <ClInclude Include="DLSS\NvOF\nvOpticalFlowCommon.h" />
+    <ClInclude Include="DLSS\NvOF\nvOpticalFlowD3D11.h" />
+    <ClInclude Include="DLSS\NgxRuntime.h" />
+    <ClCompile Include="DX11VideoProcessorJvr.cpp" />
+    <ClInclude Include="JvrProjection.h" />
+    <ClCompile Include="Edition\DX11DepthOverlay.cpp" />
+    <ClCompile Include="Edition\DX11SuperResolution.cpp" />
+    <ClCompile Include="Edition\DX11DepthPrefetch.cpp" />
+    <ClCompile Include="Edition\DX11CadencePreview.cpp" />
+    <ClCompile Include="Edition\SettingsRegistry.cpp" />
+    <ClInclude Include="Edition\SettingsRegistry.h" />
+    <ClCompile Include="Edition\PropPageExtended.cpp" />
+    <ClInclude Include="Edition\ResourceIds.h" />
+    <None Include="Edition\ExtendedControls.rcinc" />
+    <None Include="Edition\Dialogs.rcinc" />
+    <ClCompile Include="Edition\DX11VideoPipeline.cpp" />
+    <ClCompile Include="Edition\DX11Lifecycle.cpp" />
+    <ClCompile Include="Edition\DX11Presentation.cpp" />
+    <ClCompile Include="Edition\DX11FeatureStatus.cpp" />
+    <ClCompile Include="Edition\DX11StartupMark.cpp">
+      <AdditionalIncludeDirectories>$(IntDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <FxCompile Include="Edition\StartupMark.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)StartupMarkBytecode.h</HeaderFileOutput>
+      <VariableName>StartupMarkPS</VariableName>
+      <ObjectFileOutput>$(IntDir)StartupMark.cso</ObjectFileOutput>
+    </FxCompile>
+    <None Include="Edition\StartupMark.rle" />
+    <None Include="Edition\PlaybackBadges.rle" />
+    <FxCompile Include="Edition\PlaybackBadges.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)PlaybackBadgesBytecode.h</HeaderFileOutput>
+      <VariableName>PlaybackBadgesPS</VariableName>
+      <ObjectFileOutput>$(IntDir)PlaybackBadges.cso</ObjectFileOutput>
+    </FxCompile>
+    <FxCompile Include="Edition\BadgeExposure.hlsl">
+      <ShaderType>Pixel</ShaderType>
+      <ShaderModel>4.0</ShaderModel>
+      <EntryPointName>main</EntryPointName>
+      <HeaderFileOutput>$(IntDir)BadgeExposureBytecode.h</HeaderFileOutput>
+      <VariableName>BadgeExposurePS</VariableName>
+      <ObjectFileOutput>$(IntDir)BadgeExposure.cso</ObjectFileOutput>
+    </FxCompile>
+    <ClInclude Include="Edition\FeatureOsd.h" />
+    <ClCompile Include="Edition\VideoRendererScheduling.cpp" />
+    <ClCompile Include="Edition\VideoRendererLifecycle.cpp" />
+    <ClInclude Include="Edition\VideoFrame.h" />
+    <ClInclude Include="Edition\WindowMessages.h" />
+    <ClCompile Include="Edition\DX11ProcessingSource.cpp" />
+    <ClCompile Include="Edition\DX11Statistics.cpp" />
+    <ClInclude Include="Edition\SettingsValues.h" />
+    <ClInclude Include="Edition\SettingsExtension.inc" />
+    <ClInclude Include="Edition\SettingsPresets.inc" />
+    <ClInclude Include="Edition\DX11EditionState.inc" />
+    <ClInclude Include="Edition\DX11ProjectionState.inc" />
+    <ClInclude Include="Edition\DX11ProcessingMethods.inc" />
+    <ClInclude Include="Edition\RendererTimingState.inc" />
+    <ClInclude Include="Edition\RendererSourceState.inc" />
+    <ClInclude Include="Edition\VideoProcessorInterface.inc" />
+    <ClInclude Include="Edition\DX11LifecycleMethods.inc" />
+    <ClInclude Include="Edition\ShaderExtensions.h" />
+    <ClCompile Include="Edition\RendererSettings.cpp" />
+    <ClCompile Include="Edition\RendererPresets.cpp" />
+    <ClCompile Include="Edition\RendererControls.cpp" />
+    <ClCompile Include="Edition\RendererSourceConnection.cpp" />
+    <ClInclude Include="Edition\RendererSettings.h" />
+    <None Include="Edition\SettingsDialogs.rcinc" />
+    <ClCompile Include="Edition\VideoShaderExtensions.cpp" />
+    <ClCompile Include="Edition\D3D11VideoProcessorBridge.cpp" />
+    <ClCompile Include="Edition\DX11SubtitleCompatibility.cpp" />
+    <ClCompile Include="Edition\VideoProcessorStatistics.cpp" />
+    <ClInclude Include="Edition\DX11Dependencies.h" />
+    <ClInclude Include="Mfg\CadencePreview.h" />
+    <ClInclude Include="Mfg\MotionPlan.h" />
+    <ClInclude Include="Mfg\MotionOptimizer.h" />
+    <ClInclude Include="Mfg\MotionTimeline.h" />
+    <ClInclude Include="Mfg\Reconstructible.h" />
+    <ClInclude Include="Mfg\CadenceReadback.h" />
+    <ClInclude Include="Edition\StatisticsFormat.h" />
+    <ClInclude Include="Edition\VisualStatistics.h" />
+    <ClInclude Include="Edition\CompletedBufferAudit.h" />
+    <ClCompile Include="Edition\RendererWindow.cpp" />
+  </ItemGroup>
+</Project>

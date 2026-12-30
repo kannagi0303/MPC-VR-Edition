@@ -1,0 +1,4 @@
+# The Rust binary and cc-rs native libraries (including AudioControlCodec)
+# must use the same MSVC runtime. Keep this local to the x64 Control Center.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

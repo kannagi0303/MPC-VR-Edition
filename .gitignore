@@ -12,8 +12,8 @@ AGENTS.md
 /build-support/export-project-for-gpt.ps1
 
 # Local SDK/runtime; build-x64.cmd downloads the pinned build-only SDK
-/vendor/nvidia/
-/vendor/directml/
+/VideoRenderer/vendor/nvidia/
+/VideoRenderer/vendor/directml/
 
 # Build outputs and developer environments
 /_bin/
@@ -74,3 +74,14 @@ CMakeCache.txt
 /dist-depthpro2/
 /dist-depthpro2.stage-*/
 /dist-depthpro2.previous-*/
+
+# Component-local build products
+/dist.package.lock
+/VideoRenderer/_bin/
+/VideoRenderer/_obj/
+/VideoRenderer/revision.h
+/VideoRenderer/.vs/
+/VideoRenderer/build-support/tests/
+/AudioRenderer/_bin/
+/AudioRenderer/.vs/
+/ControlCenter/target/

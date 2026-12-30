@@ -1,0 +1,6 @@
+EXPORTS
+    SpeakerSettingsW
+    DllGetClassObject PRIVATE
+    DllCanUnloadNow PRIVATE
+    DllRegisterServer PRIVATE
+    DllUnregisterServer PRIVATE

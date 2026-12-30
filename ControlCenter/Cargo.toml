@@ -1,0 +1,21 @@
+[package]
+name = "mpc-control-center"
+# Edition release version shared with both renderer builds.
+version = "0.4.0"
+edition = "2024"
+
+[[bin]]
+name = "MPCControlCenter"
+path = "src/main.rs"
+
+[dependencies]
+raw-window-handle = "0.6.2"
+gpui-vitra = { git = "https://github.com/kannagi0303/gpui-vitra.git", rev = "eb71e6457a350de09da9c6f3738134b4d9aa8894", default-features = false }
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader","Win32_System_Memory","Win32_Security","Win32_System_Time","Win32_System_Registry","Win32_System_SystemInformation","Win32_System_Threading","Win32_UI_Shell","Win32_UI_WindowsAndMessaging","Win32_System_Com","Win32_Storage_FileSystem"] }
+
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+strip = true
