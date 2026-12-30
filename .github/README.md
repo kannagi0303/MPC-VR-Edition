@@ -1,4 +1,4 @@
-# ![MPC Video Renderer Edition](assets/edition.gif)
+![MPC Video Renderer Edition](assets/edition.gif)
 
 ![DLSS SR, NVIDIA DLAA, RTX Video VSR, DLSS MFG, Optical Flow Interpolation, Adaptive Tone, Memory Color, Color Enhancement, Skin Tone and VR Projection](assets/technology-badges.png)
 
@@ -7,7 +7,7 @@
 **Windows x64**
 
 <details>
-<summary>Feature details</summary>
+<summary>Video features</summary>
 
 Frame generation requires a compatible NVIDIA RTX GPU and driver. The main test system uses an RTX 4060 Ti (16 GB) with a 4K 60 Hz display.
 
@@ -24,7 +24,9 @@ Frame generation requires a compatible NVIDIA RTX GPU and driver. The main test 
 
 </details>
 
-# ![MPC Audio Renderer Edition](assets/audio-edition.gif)
+---
+
+![MPC Audio Renderer Edition](assets/audio-edition.gif)
 
 ![Speaker Calibration, Natural Stereo, Stereo Surround, Binaural to Speakers, Multichannel Surround, Cinematic Bass, Virtual Bass, Virtual Harmonics, Transient Enhancement and Spatial Separation](assets/audio-badges.png)
 
@@ -33,7 +35,7 @@ Frame generation requires a compatible NVIDIA RTX GPU and driver. The main test 
 **Windows x64**
 
 <details>
-<summary>Feature details</summary>
+<summary>Audio features</summary>
 
 Choose separate modes for stereo and multichannel audio. The renderer switches between them based on the input it receives.
 
@@ -50,9 +52,31 @@ Choose separate modes for stereo and multichannel audio. The renderer switches b
 
 </details>
 
+---
+
+![MPC Control Center](assets/control-center.gif)
+
+<img align="right" src="assets/control-center-demo.gif" width="320" alt="Control Center switches video presets, opens Audio Renderer and shows speaker placement, EQ and driver sizes.">
+
+**MPC Control Center** brings video and audio settings together in one window. Pin it above your player to see and hear changes as you make them.
+
+**Live adjustments** — Fine-tune color and sound during playback. Click **Apply** to keep your changes or **Cancel** to undo unsaved edits.
+
+**Custom presets** — Click **＋** to save a setup like Cinema or Concert in the demo. Choose **Current** to recall your saved settings.
+
+**Speaker calibration** — Enter distances in centimeters or inches. Check the speaker layout, driver sizes and estimated EQ curves.
+
+**Quick access** — Press **C** while your player is in front and using Video Renderer Edition. Change or disable the shortcut in **Settings**.
+
+**Renderer registration** — Register both renderers together or manage each one separately in **Settings**.
+
+<br clear="both">
+
+---
+
 ## Installation
 
-Use a **Windows x64** player such as MPC-BE x64. The combined ZIP includes Control Center and both renderers. You can register either one or both.
+This guide covers **v0.4.0** for **Windows x64**. The ZIP includes Control Center and both renderers. You can use either renderer or both in a player such as MPC-BE x64.
 
 > [!IMPORTANT]
 > Video Renderer Edition and the original MPC Video Renderer share the same DirectShow CLSID. Only one can be registered at a time.
@@ -66,11 +90,17 @@ To add or remove one renderer later, close your player and open **⚙ Settings**
 
 ## Playback settings
 
-See the [video playback guide](../VideoRenderer/build-support/README.dist.md) for setup details and troubleshooting.
+See the [package guide](../VideoRenderer/build-support/README.dist.md) for presets, speaker measurements, updates and removal.
+
+### Audio and speaker placement
+
+Choose separate modes for **Stereo source** and **Multichannel source**. For surround tracks, keep 5.1 or 7.1 output enabled in the decoder so Audio Renderer can use each channel.
+
+**Speaker Calibration** is off by default. To try it, measure the distance between your speakers and the distance from each speaker to your listening position. Check the diagram and estimated EQ curve before clicking **Apply**.
 
 ### Frame generation and upscaling
 
-Under **Edition Extended**, turn on **Enable frame generation (Auto)** and choose an **Engine**. Edition uses the source frame rate and display refresh rate to set the target.
+In **Video Renderer** in Control Center or **Edition Extended** in the player, turn on **Frame generation** and choose an **Engine**. Edition uses the source frame rate and display refresh rate to set the target.
 
 | Setting | What it does |
 | --- | --- |
@@ -106,6 +136,8 @@ Under **Edition Extended → Display & Diagnostics** you can choose what appears
 - **Show optical flow** draws motion arrows over the video.
 
 ### VR projection
+
+Control Center hides this section by default. You can show it in **Settings**.
 
 For supported progressive SDR full side-by-side fisheye video, **Fisheye to flat** converts one eye to a flat 16:9 picture. Choose an eye, then adjust **Vertical framing** and **Reprojection**. The **VR Projection** controls appear when Edition finds an `.ini` profile in `VRProfiles/` next to `MPCVRMFG64.ax`.
 
